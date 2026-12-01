@@ -12,6 +12,7 @@ import { registerExtendedTools } from "./tools/extended-tools.js";
 import { registerResources } from "./resources.js";
 import { registerPrompts } from "./prompts.js";
 import { registeredTools } from "./tools/registry.js";
+import { toolAnnotations } from "./tool-effects.js";
 
 export { version as SERVER_VERSION } from "./version.js";
 import { version as SERVER_VERSION } from "./version.js";
@@ -41,6 +42,8 @@ export interface ServerDeps {
   initialProfile?: string;
   /** Expose all 177 tools initially; otherwise extended tools start disabled. */
   allTools?: boolean;
+  /** Enforce server-side read-only mode: expose only readOnlyHint tools and block tier/profile mutations. */
+  readOnly?: boolean;
 }
 
 /** Coalesce synchronous SDK enable/disable notifications into one per completed tier change. */
@@ -74,7 +77,11 @@ export function createFusebaseServer(deps: ServerDeps) {
 
   let extendedToolsEnabled = true;
   const extendedTools: RegisteredTool[] = [];
+  const readOnly = Boolean(deps.readOnly);
   function setToolTier(tier: "core" | "all"): void {
+    if (readOnly) {
+      throw new Error("Server is running in read-only mode (FUSEBASE_READ_ONLY=true); tool tier changes are disabled.");
+    }
     const enabled = tier === "all";
     if (extendedToolsEnabled === enabled) return;
     server.batchToolChanges(() => {
@@ -91,7 +98,12 @@ export function createFusebaseServer(deps: ServerDeps) {
     registerCoreTools(server, getClient, {
       setToolTier,
       isExtendedToolsEnabled: () => extendedToolsEnabled,
-      setActiveProfile: (p) => { activeProfile = p; },
+      setActiveProfile: (p) => {
+        if (readOnly) {
+          throw new Error("Server is running in read-only mode (FUSEBASE_READ_ONLY=true); profile switching is disabled.");
+        }
+        activeProfile = p;
+      },
       getActiveProfile: () => activeProfile,
     });
     const coreNames = new Set(registeredTools(server).keys());
@@ -99,12 +111,24 @@ export function createFusebaseServer(deps: ServerDeps) {
     for (const [name, tool] of registeredTools(server)) {
       if (!coreNames.has(name)) extendedTools.push(tool);
     }
-    if (!deps.allTools) setToolTier("core");
+    if (readOnly) {
+      for (const [name, tool] of registeredTools(server)) {
+        const isPureRead = toolAnnotations(name).readOnlyHint === true;
+        if (!isPureRead || (!deps.allTools && !coreNames.has(name))) {
+          tool.disable();
+        }
+      }
+      extendedToolsEnabled = Boolean(deps.allTools);
+    } else if (!deps.allTools) {
+      setToolTier("core");
+    }
   });
   registerResources(server, getClient);
   registerPrompts(server, getClient);
 
-  if (!deps.allTools) {
+  if (readOnly) {
+    console.error("[fusebase] Running in strict server-side read-only mode (FUSEBASE_READ_ONLY=true). All mutating, destructive, tier-change, and profile-switching tools are disabled.");
+  } else if (!deps.allTools) {
     console.error("[fusebase] Running in core mode (34 tools). Set FUSEBASE_TOOLS=all or call set_tool_tier to enable all 177.");
   }
 

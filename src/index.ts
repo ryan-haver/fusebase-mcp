@@ -38,6 +38,7 @@ function newSessionServer() {
     buildClient,
     initialProfile: process.env.FUSEBASE_PROFILE,
     allTools: process.env.FUSEBASE_TOOLS === "all",
+    readOnly: /^(1|true|yes)$/i.test(process.env.FUSEBASE_READ_ONLY || ""),
   });
 }
 
