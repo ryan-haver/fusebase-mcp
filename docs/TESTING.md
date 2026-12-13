@@ -134,6 +134,8 @@ Some checks need additional fixtures or explicit opt-ins:
 | `FUSEBASE_TEST_AUTOMATIONS=read-only` | Keep organization-wide ActivePieces checks read-only during standard runs. The runner reports skipped fixture and execution checks. The focused automation stage requires write access. |
 | `FUSEBASE_TEST_MCP_EXTENSIONS=1` | Start an independent read-only stdio client for the sandbox page lifecycle. Verify progress and task completion, then compare the task and page event hashes with the fresh HTML resource. Allow an extra 30 seconds for the advertised poll interval. Use separately from token comparison. |
 | `FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1` | Create a separate workspace and invite-only portal. Verify favorites, tags, copies, Trash, private attachment reuse, page sharing, menus and draft blocks. Remove the temporary portal and workspace. No invitation or draft publication. Requires local hybrid auth and organization administration rights. |
+| `FUSEBASE_TEST_NATIVE_MARKDOWN=1` | Allow the [Native Markdown stage](#native-markdown) to create and remove an isolated workspace. Requires an existing Gate connection with both Markdown grants and an administrator web session. |
+| `FUSEBASE_TEST_MARKDOWN_ATTACHMENT=1` | Also test native attachment reuse in that stage. Upload a synthetic marker to a private classic page through the web session. No public upload. |
 | `FUSEBASE_TEST_FOLDER_FILE_ID` and `FUSEBASE_TEST_FOLDER_FILE_SHA256` | Read one designated standalone file from the sandbox. Use a synthetic file of at most 10 MiB and the original 64-digit SHA-256 hex digest. Set `FUSEBASE_TEST_FOLDER_ID` for a subfolder (default `default`). The test checks the listing, size and downloaded bytes. A page attachment cannot serve as this fixture. |
 | `FUSEBASE_TEST_PUBLISH_PORTAL=1` | Enable portal sharing on a new QA page in the existing sandbox, check its portal records and available blocks, then delete the page. Only enable this on a designated test portal. |
 | `FUSEBASE_TEST_ISSUE_TOKEN=1` | Issue a one-hour organization token with `notes.read`, verify its metadata, revoke it and confirm revocation. Otherwise, token listing, catalog and identity checks still run. |
@@ -229,7 +231,7 @@ The report uses the supplied JSONL path, then `LIVE_TOKEN_COVERAGE_FILE`, then t
 ## Focused stages and fixture recovery
 
 Use `npm run test:all -- --stage="Focused automation"` (or `Account preferences`,
-`Authentication refresh`, `Agent execution`, `Portal email lifecycle`) to record focused evidence.
+`Authentication refresh`, `Agent execution`, `Portal email lifecycle`, `Native Markdown`) to record focused evidence.
 To exercise portal writes without email, enable `FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1`
 for **Live data validation**. Leave both the shared portal and email options off. Use a
 local hybrid connection with token comparison disabled. The suite keeps a separate
@@ -259,6 +261,28 @@ scripts disabled in an isolated consumer. It exercises the CLI, stdio, argument 
 templates, policy restrictions, metrics and an authenticated HTTP connection. `docker build -t fusebase-mcp:ci .` followed by
 `node scripts/test-container.mjs fusebase-mcp:ci` checks container HTTP/MCP startup without credentials.
 Use `--build-arg FETCH_GUIDES=1` only when a build should fetch external reference content.
+
+### Native Markdown
+
+Build the server and set `FUSEBASE_TEST_NATIVE_MARKDOWN=1` in the test environment.
+Run `npm run test:all -- --stage="Native Markdown" --stage="Leftover sweep"` with the
+same sandbox settings as the other stages. This stage runs only when selected explicitly.
+It never requests a token, creates a portal or sends an invitation. Use local stdio
+without token comparison. A working web session must be able to remove the workspace.
+
+Before creating a workspace, the stage checks the organization, both `notes.markdown.read`
+and `notes.markdown.write`, and the four required operations in the Gate catalog.
+Missing access fails the selected stage before setup. After each edit it verifies
+the tool's content hash and compares the text and revision with the native resource.
+It sends an old revision once, requires a conflict and re-reads the unchanged page
+before replacing it at the current revision.
+
+Enable `FUSEBASE_TEST_MARKDOWN_ATTACHMENT=1` to require `addWorkspaceMarkdownNoteAttachment`
+as well. The test copies a private stored file reference into the native page, then
+checks the new revision, file ID, bytes and SHA-256. If interrupted, preserve
+`markdown-fixtures.jsonl` and `markdown-workspace.json` in the run directory.
+Review the workspace marker and IDs, then use the same cleanup-only command
+as the portal test with `--recover=<path-to-markdown-workspace.json>`.
 
 ### Recovery verification details
 

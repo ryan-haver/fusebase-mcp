@@ -61,6 +61,8 @@ treat an accepted write as a read-back, or apply a historical pass to a differen
   after the request matched. Classic editing passed. Local HTTPS tests exercised native
   reads, edits and stale-revision rejection across four client and gateway combinations.
   Live native edits remain unverified. Check `check_session_health` before choosing the native format.
+  The [focused Markdown stage](TESTING.md#native-markdown) can verify the full edit cycle
+  and optional private attachment reuse on an account with the required access.
 - The CLI self-update used its dry run. Sidecars and secret declarations used local
   configuration. No real secret values were provisioned. The first hosted build failed
   after the old five-minute client timeout. The replacement build used the backend port

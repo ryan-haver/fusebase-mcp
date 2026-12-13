@@ -29,4 +29,5 @@ export const FOCUSED: Stage[] = [
   { name: "Authentication refresh", command: "npx", args: ["tsx", "tests/live/account-e2e.ts", "--refresh-auth"] },
   { name: "Agent execution", command: "npx", args: ["tsx", "tests/live/agent-e2e.ts", "--execute"] },
   { name: "Portal email lifecycle", command: "npx", args: ["tsx", "tests/live/portal-email-e2e.ts", "--send-email"] },
+  { name: "Native Markdown", command: "npx", args: ["tsx", "tests/live/native-markdown-e2e.ts"] },
 ];

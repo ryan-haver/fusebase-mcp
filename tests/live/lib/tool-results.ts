@@ -40,6 +40,7 @@ interface Results {
   check_session_health: {
     status: string; authenticated: boolean; authMode: string; ageHours: number | null; workspaceCount: number | null;
     gateError?: string; error?: string; tenantMismatch?: boolean;
+    gateOrgId?: string; gateConnected?: boolean; routes?: { web?: { state: string } };
     markdownV3Permissions?: { read: boolean; write: boolean };
   };
   list_agent_profiles: { profiles: Fields[] };

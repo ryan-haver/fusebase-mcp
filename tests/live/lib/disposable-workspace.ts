@@ -1,10 +1,10 @@
 import type { Client } from "@modelcontextprotocol/client";
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { assert, assertArray, assertEqual, assertIncludes, assertObject, assertString, callTool, verifyWrite } from "./harness.js";
 import { journalPath, withFixtureJournal } from "./fixture-journal.js";
 import { portalApi } from "./portal-api.js";
 import { withDisposableWorkspace } from "./portal-fixture.js";
+import { privateAttachment } from "./private-attachment.js";
 
 export function disposableWorkspaceEnabled(): boolean {
   if (process.env.FUSEBASE_TEST_DISPOSABLE_WORKSPACE !== "1") return false;
@@ -113,30 +113,7 @@ export async function verifyDisposableWorkspace(mcp: Client): Promise<void> {
         await read(target);
       });
 
-      // Reuse a stored private file. Never create a public multipart upload.
-      const filename = marker + ".txt";
-      const bytes = Buffer.from(marker + "\n");
-      const content = bytes.toString("base64");
-      const expectedSha256 = createHash("sha256").update(bytes).digest("hex");
-      const upload = await callTool(mcp, "upload_file", { ...page(source), filename, mime: "text/plain", content });
-      assertObject(upload, "private upload");
-      const attachmentId = upload.attachmentId;
-      assertString(attachmentId, "private attachment ID");
-      const verifyAttachment = async (pageId: string, expectedId?: string) => {
-        const attachments = await callTool(mcp, "get_page_attachments", page(pageId));
-        const listed = attachments.find(item => item.name === filename && (!expectedId || item.id === expectedId));
-        assert(!!listed, "attachment is listed on the expected page");
-        const file = await callTool(mcp, "download_attachment", { workspaceId, attachmentId: listed.id, filename, saveToDisk: false, expectedSha256 });
-        assertObject(file, "private downloaded file");
-        assertEqual(file.base64, content, "downloaded attachment bytes");
-      };
-      let storedFileUUID: string | undefined;
-      await verifyWrite("upload_file", "file round-trips with the expected checksum", async () => {
-        await verifyAttachment(source, attachmentId);
-        const stored = (await client.getAttachments(workspaceId, source)).find(file => file.globalId === attachmentId && file.displayName === filename);
-        assertString(stored?.storedFileUUID, "owned stored file reference");
-        storedFileUUID = stored.storedFileUUID;
-      });
+      const { storedFileUUID, verifyAttachment } = await privateAttachment(mcp, client, workspaceId, source, marker);
       await callTool(mcp, "attach_gate_file", { ...page(target), storedFileUUID, contentVersion: "v2" });
       await verifyWrite("attach_gate_file", "private file bytes match on the second page", () => verifyAttachment(target));
 

@@ -14,7 +14,7 @@ const listing = z.object({
 });
 
 /** Read exactly one coherent catalog. No calls to described operations are needed. */
-export async function verifyOperationCatalog(client: Client, target: "gate" | "dashboards") {
+export async function verifyOperationCatalog(client: Client, target: "gate" | "dashboards", required: readonly string[] = []) {
   let offset = 0;
   let total: number | undefined;
   let expectedCatalogHash: string | undefined;
@@ -41,6 +41,8 @@ export async function verifyOperationCatalog(client: Client, target: "gate" | "d
     if (page.nextOffset === null) break;
   }
   assertEqual(seen.size, total, target + " unique operations");
+  const missing = required.filter(name => !seen.has(name));
+  if (missing.length) throw new Error(target + " catalog missing required operations " + missing.join(", "));
   const first = seen.values().next().value;
   assert(first !== undefined, target + " nonempty operation catalog");
   return first;
