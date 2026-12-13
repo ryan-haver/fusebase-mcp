@@ -20,6 +20,7 @@ import { z } from "zod";
 import { version } from "../../../src/version.js";
 import { publicErrorMessage } from "../../../src/error-redaction.js";
 import { isReadOperation } from "../../../src/tool-effects.js";
+import { skipAutomationWrite, automationSkip } from "./automation-policy.js";
 import { journalMutation, coverageAttempt } from "./fixture-journal.js";
 import { SESSION_TOOLS, isLocalTool, withProof, type CoverageCall } from "./token-coverage.js";
 import { sourceIdentity } from "../../../scripts/lib/evidence.js";
@@ -314,6 +315,7 @@ export function isErrorPayload(data: unknown): boolean {
 export function callTool(client: Client, name: "list_flow_runs", args: { runId: string }, options?: { timeoutMs?: number }): Promise<FlowRun>;
 export function callTool<K extends string>(client: Client, name: K, args?: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<LiveResult<K>>;
 export async function callTool(client: Client, name: string, args: Record<string, unknown> = {}, options: { timeoutMs?: number } = {}): Promise<unknown> {
+  if (skipAutomationWrite(name)) throw new Error(automationSkip);
   stats.executedTools.add(name);
   const twin = tokenTwins.get(client);
   let twinFailure: CoverageCall | undefined;

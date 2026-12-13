@@ -1,3 +1,4 @@
+import { readOnlyAutomations, automationWriteTools, automationSkip } from "./lib/automation-policy.js";
 import { confirmNotFound } from "./lib/harness.js";
 /**
  * Live Data Validation Suite for FuseBase MCP
@@ -245,6 +246,77 @@ function suiteHeader(title: string): void {
   console.log("\n==================================================");
   console.log(title);
   console.log("==================================================");
+}
+
+async function validateAutomationWrites(client: Client): Promise<void> {
+  const autoFolderName = `QA Auto Folder ${Date.now()}`;
+  const createdFolder = await callTool(client, "create_automation_folder", { displayName: autoFolderName });
+  assertObject(createdFolder, "create_automation_folder");
+  const autoFolderId = createdFolder.id;
+  assertString(autoFolderId, "create_automation_folder.id");
+  /** Automation folders as listed by list_automation_folders. */
+  const readAutoFolders = async () => {
+    const res = await callTool(client, "list_automation_folders");
+    assertArray(res?.data, "list_automation_folders.data");
+    return res.data;
+  };
+  let autoFolderDeleted = false;
+  try {
+    await verifyWrite("create_automation_folder", `automation folder ${autoFolderId} listed as '${autoFolderName}'`, async () => {
+      const folder = (await readAutoFolders()).find((f) => f.id === autoFolderId);
+      assert(!!folder, `Created automation folder ${autoFolderId} should be listed`);
+      assertEqual(folder.displayName, autoFolderName, "automation folder displayName");
+    });
+    ok("create_automation_folder", `Created automation folder ${autoFolderId}`);
+
+    const delFolderRes = await callTool(client, "delete_automation_folder", { folderId: autoFolderId });
+    assertIncludes(delFolderRes, "deleted successfully", "delete_automation_folder response");
+    autoFolderDeleted = true;
+    await verifyWrite("delete_automation_folder", `automation folder ${autoFolderId} is no longer listed`, async () => {
+      assert(!(await readAutoFolders()).some((f) => f.id === autoFolderId), `Deleted automation folder ${autoFolderId} is still listed`);
+    });
+    ok("delete_automation_folder", `Deleted automation folder ${autoFolderId}`);
+  } finally {
+    if (!autoFolderDeleted) await cleanup(`delete automation folder ${autoFolderId}`, () => callTool(client, "delete_automation_folder", { folderId: autoFolderId }));
+  }
+
+  const flowName = `QA Test Flow ${Date.now()}`;
+  const createFlowRes = await callTool(client, "create_automation_flow", { displayName: flowName });
+  assertObject(createFlowRes, "create_automation_flow");
+  const flowId = createFlowRes.id;
+  assertString(flowId, "create_automation_flow.id");
+  ok("create_automation_flow", `Created flow ${flowId}`);
+
+  let flowDeleted = false;
+  try {
+    /** Assert get_automation_flow returns this flow with the given display name. */
+    const expectFlowName = async (name: string): Promise<void> => {
+      const flow = await callTool(client, "get_automation_flow", { flowId });
+      assertObject(flow, "get_automation_flow");
+      assertEqual(flow.id, flowId, "get_automation_flow.id");
+      assertEqual(flow.version?.displayName, name, "get_automation_flow.version.displayName");
+    };
+    await verifyWrite("create_automation_flow", `flow ${flowId} reads back with displayName '${flowName}'`, () => expectFlowName(flowName));
+    ok("get_automation_flow", "Verified flow definition");
+
+    const updateFlowRes = await callTool(client, "update_automation_flow", { flowId, displayName: "QA Test Flow (Updated)", type: "CHANGE_NAME" });
+    assertJson(updateFlowRes, "update_automation_flow");
+    await verifyWrite("update_automation_flow", `flow ${flowId} reads back with displayName 'QA Test Flow (Updated)'`, () => expectFlowName("QA Test Flow (Updated)"));
+    ok("update_automation_flow", "Updated flow display name");
+
+    await verifyExecutableAutomation(client, flowId);
+
+    const delFlowRes = await callTool(client, "delete_automation_flow", { flowId });
+    assertIncludes(delFlowRes, "deleted successfully", "delete_automation_flow response");
+    flowDeleted = true;
+    await verifyWrite("delete_automation_flow", `flow ${flowId} reads back as not found`, async () => {
+      const res = await readUnlessGone(() => callTool(client, "get_automation_flow", { flowId }));
+      assert(res.gone, `Deleted flow ${flowId} is still readable via get_automation_flow`);
+    });
+    ok("delete_automation_flow", `Deleted test flow ${flowId}`);
+  } finally {
+    if (!flowDeleted) await cleanup(`delete automation flow ${flowId}`, () => callTool(client, "delete_automation_flow", { flowId }));
+  }
 }
 
 // ─── Main Test Runner ───────────────────────────────────────────────
@@ -1411,81 +1483,18 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertArray(autoFolders.data, "list_automation_folders.data");
     ok("list_automation_folders", `Queried automation folders (${autoFolders.data.length})`);
 
-    const autoFolderName = `QA Auto Folder ${Date.now()}`;
-    const createdFolder = await callTool(client, "create_automation_folder", { displayName: autoFolderName });
-    assertObject(createdFolder, "create_automation_folder");
-    const autoFolderId = createdFolder.id;
-    assertString(autoFolderId, "create_automation_folder.id");
-    /** Automation folders as listed by list_automation_folders. */
-    const readAutoFolders = async () => {
-      const res = await callTool(client, "list_automation_folders");
-      assertArray(res?.data, "list_automation_folders.data");
-      return res.data;
-    };
-    let autoFolderDeleted = false;
-    try {
-      await verifyWrite("create_automation_folder", `automation folder ${autoFolderId} listed as '${autoFolderName}'`, async () => {
-        const folder = (await readAutoFolders()).find((f) => f.id === autoFolderId);
-        assert(!!folder, `Created automation folder ${autoFolderId} should be listed`);
-        assertEqual(folder.displayName, autoFolderName, "automation folder displayName");
-      });
-      ok("create_automation_folder", `Created automation folder ${autoFolderId}`);
-
-      const delFolderRes = await callTool(client, "delete_automation_folder", { folderId: autoFolderId });
-      assertIncludes(delFolderRes, "deleted successfully", "delete_automation_folder response");
-      autoFolderDeleted = true;
-      await verifyWrite("delete_automation_folder", `automation folder ${autoFolderId} is no longer listed`, async () => {
-        assert(!(await readAutoFolders()).some((f) => f.id === autoFolderId), `Deleted automation folder ${autoFolderId} is still listed`);
-      });
-      ok("delete_automation_folder", `Deleted automation folder ${autoFolderId}`);
-    } finally {
-      if (!autoFolderDeleted) await cleanup(`delete automation folder ${autoFolderId}`, () => callTool(client, "delete_automation_folder", { folderId: autoFolderId }));
-    }
-
     const flowsList = await callTool(client, "list_automation_flows");
     assertJson(flowsList, "list_automation_flows");
     ok("list_automation_flows", "Listed automation flows");
 
-    const flowName = `QA Test Flow ${Date.now()}`;
-    const createFlowRes = await callTool(client, "create_automation_flow", { displayName: flowName });
-    assertObject(createFlowRes, "create_automation_flow");
-    const flowId = createFlowRes.id;
-    assertString(flowId, "create_automation_flow.id");
-    ok("create_automation_flow", `Created flow ${flowId}`);
+    const runs = await callTool(client, "list_flow_runs", { limit: 5 });
+    assertJson(runs, "list_flow_runs");
+    ok("list_flow_runs", "Queried flow execution runs");
 
-    let flowDeleted = false;
-    try {
-      /** Assert get_automation_flow returns this flow with the given display name. */
-      const expectFlowName = async (name: string): Promise<void> => {
-        const flow = await callTool(client, "get_automation_flow", { flowId });
-        assertObject(flow, "get_automation_flow");
-        assertEqual(flow.id, flowId, "get_automation_flow.id");
-        assertEqual(flow.version?.displayName, name, "get_automation_flow.version.displayName");
-      };
-      await verifyWrite("create_automation_flow", `flow ${flowId} reads back with displayName '${flowName}'`, () => expectFlowName(flowName));
-      ok("get_automation_flow", "Verified flow definition");
-
-      const updateFlowRes = await callTool(client, "update_automation_flow", { flowId, displayName: "QA Test Flow (Updated)", type: "CHANGE_NAME" });
-      assertJson(updateFlowRes, "update_automation_flow");
-      await verifyWrite("update_automation_flow", `flow ${flowId} reads back with displayName 'QA Test Flow (Updated)'`, () => expectFlowName("QA Test Flow (Updated)"));
-      ok("update_automation_flow", "Updated flow display name");
-
-      const runs = await callTool(client, "list_flow_runs", { limit: 5 });
-      assertJson(runs, "list_flow_runs");
-      ok("list_flow_runs", "Queried flow execution runs");
-
-      await verifyExecutableAutomation(client, flowId);
-
-      const delFlowRes = await callTool(client, "delete_automation_flow", { flowId });
-      assertIncludes(delFlowRes, "deleted successfully", "delete_automation_flow response");
-      flowDeleted = true;
-      await verifyWrite("delete_automation_flow", `flow ${flowId} reads back as not found`, async () => {
-        const res = await readUnlessGone(() => callTool(client, "get_automation_flow", { flowId }));
-        assert(res.gone, `Deleted flow ${flowId} is still readable via get_automation_flow`);
-      });
-      ok("delete_automation_flow", `Deleted test flow ${flowId}`);
-    } finally {
-      if (!flowDeleted) await cleanup(`delete automation flow ${flowId}`, () => callTool(client, "delete_automation_flow", { flowId }));
+    if (readOnlyAutomations()) {
+      skipAll([...automationWriteTools, "get_automation_flow"], automationSkip + ". Flow details require an owned fixture.");
+    } else {
+      await validateAutomationWrites(client);
     }
   }
 

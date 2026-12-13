@@ -1,6 +1,7 @@
 import type { FusebaseTask } from "../../src/types.js";
 import type { Flow, ListedFolder, ListedPage } from "./lib/tool-results.js";
 import { collectTaskPages } from "../../src/task-pagination.js";
+import { skipAutomationWrite, automationSkip } from "./lib/automation-policy.js";
 import { confirmNotFound } from "./lib/harness.js";
 /**
  * Live MCP platform end-to-end suite.
@@ -84,10 +85,13 @@ function firstLine(text: string): string {
 }
 
 /**
- * Run an automation call; record a skip (and return undefined) only when ActivePieces is not
- * enabled for this org. Any other failure propagates.
+ * Report intentional read-only exclusions and org plan limits. Other failures propagate.
  */
 async function automation<T>(tool: string, fn: () => Promise<T>): Promise<T | undefined> {
+  if (skipAutomationWrite(tool)) {
+    skip(tool, automationSkip);
+    return undefined;
+  }
   try {
     return await fn();
   } catch (err) {

@@ -91,7 +91,7 @@ It creates a disposable QA flow using FuseBase's manual trigger, adds and update
 publishes it, and invokes both trigger tools. Each invocation must produce a distinct completed
 run whose step output contains the unique fixture ID and the expected calculation (`21 * 2 = 42`).
 It then disables/deletes the flow and verifies that both the flow and its runs are absent.
-The broad data-validation suite uses the same execution checks. FuseBase's manual trigger emits
+The broad data-validation suite uses the same execution checks by default. FuseBase's manual trigger emits
 an empty event; this test does not establish arbitrary webhook-payload forwarding.
 Run it under `op run` with the same sandbox configuration, separately from other live suites.
 
@@ -116,6 +116,7 @@ Some checks need additional fixtures or explicit opt-ins:
 
 | Variable | Scope |
 | --- | --- |
+| `FUSEBASE_TEST_AUTOMATIONS=read-only` | Keep organization-wide ActivePieces checks read-only during standard runs. The runner reports skipped fixture and execution checks. The focused automation stage requires write access. |
 | `FUSEBASE_TEST_CREATE_SQL_STORE=1` | Create the reusable `qa-val-store` if absent. Tests use only its `dev` stage and delete each run's rows; the store and migration table persist. |
 | `FUSEBASE_TEST_SEND_EMAIL=1`, `FUSEBASE_TEST_INVITE_EMAIL`, and `FUSEBASE_TEST_CLIENT_FULL_ACCESS=true|false` | Permit portal invitation/link tests using the designated client address and explicit access scope. These can change membership; API success does not verify email delivery or link activation. |
 | `FUSEBASE_TEST_ACCOUNT_PREFERENCES=1` | Flip and restore the account-wide sidebar preference. |
