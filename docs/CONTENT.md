@@ -103,6 +103,10 @@ With a web session, get a fresh `contentHash` from `get_page_content` and provid
 }
 ```
 
+A fresh editor connection can land on a replica that has missed an earlier edit. For up to five minutes after a read or confirmed write, the server compares Yjs revision counters and deletion ranges before returning another editor snapshot or sending an edit. It retries older snapshots within the request timeout. If the replica still lags, re-read the page before editing. A retry never resends an edit.
+
+This check uses a bounded, in-memory history of 200 pages and 50,000 counters and deletion ranges per server process. A new process has no history. Keep reads and writes on the same server and verify the result after editing.
+
 The editor compares the hash against synchronized content before writing. Another client may edit concurrently. The check cannot guarantee an atomic replacement. If the result is unconfirmed or reports a conflict, re-read the page, reconcile both edits and verify the final result. An empty replacement requires `allowEmpty: true`.
 
 ## Native Markdown v3

@@ -34,7 +34,7 @@ it("downloads folder files inline and never returns the short-lived URL", async 
   expect(fetch.mock.calls[0][1]).toMatchObject({ redirect: "error", credentials: "omit" });
 });
 
-it.each([{ expiresAt: 1 }, { size: 20_000_000 }, { fileName: "" }])("skips invalid file metadata %j", async change => {
+it.each([{ expiresAt: 1 }, { size: 20_000_000 }, { fileName: "" }, { orgId: "other" }, { workspaceId: "other" }, { fileId: "other" }])("skips invalid file metadata %j", async change => {
   await start({ ...file, ...change });
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);

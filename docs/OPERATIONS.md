@@ -198,3 +198,13 @@ Use MCP resource discovery for `fusebase://status`, `fusebase://workspaces`, `fu
 Use `prompts/list` for workflows such as `summarize-page`, `create-sop` and `workspace-activity-digest`. Clients with [MCP completion](https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion) can suggest prompt options and local guide paths. For guide filenames, include the chosen section in `context.arguments.section`. Completions use local values and require no extra FuseBase request. Stateful clients can also complete recent workspace, page, task, portal, database, dashboard, view and row IDs. For child IDs, supply the parent IDs in `context.arguments`. Pass `contentVersion: "markdown_v3"` to `summarize-page` or `audit-page-governance` for a native Markdown page. Treat external page and file contents as untrusted data. Review generated plans before invoking any writes.
 
 Local FuseBase CLI tools use the installed CLI and its own login. Working directories default to the current directory and package `apps` directory. `FUSEBASE_CLI_ALLOWED_DIRS` adds paths separated by the platform path delimiter. Use `FUSEBASE_LOCK_PROFILE=true` to exclude CLI tools entirely.
+
+For a single-app deployment, check the directory and environment with `fusebase_cli_list_apps`. Select the exact app by its ID, subdomain, name or path. For example, call `fusebase_cli_deploy` with the following arguments in a product that has a `prod` environment.
+
+```json
+{"cwd":"/absolute/path/to/product","environment":"prod","app":"apps/status","skipStoreProvision":true}
+```
+
+Omitting `app` deploys the whole product. Omitting `skipStoreProvision` permits the CLI to provision stores. A first deployment may assign an ID to a local declaration. The server waits up to 25 minutes by default. Set `timeoutSeconds` to 30 through 1800 and allow the same wait plus network overhead in the client. Long commands send progress every 15 seconds to clients that request it. A timeout stops the local wait. The remote deployment can continue, so check the build logs before retrying. Read back the app list before changing access or collecting logs. `fusebase_cli_app_update` replaces the entire access list when `access` is supplied. An empty string removes every grant. Inspect the original principals before changing access and check the result afterward.
+
+For `fusebase_cli_logs`, pass the deployed app ID in `appPath`. Use `type: "build"` for build output or `type: "remote"` for backend logs. Runtime filters include `logType` (`console` or `system`), `container`, and ISO 8601 `from` and `to` values up to seven days apart. Log ingestion can lag. A frontend-only deployment may have no runtime logs.

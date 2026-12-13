@@ -115,7 +115,7 @@ export function observeResults(server: McpServer, name: string, args: Record<str
       }
     } else if (name === "list_portals") {
       for (const portal of records(data.portals)) {
-        const key = remember("portalId", portal.id ?? portal.globalId);
+        const key = remember("portalId", id(portal.globalId) ?? portal.id);
         if (key) link(`fusebase://portals/${key}/clients`, portal.name ?? portal.title ?? "Portal clients", "application/json");
       }
     } else if (name === "search_tasks" || name === "list_task_lists") {

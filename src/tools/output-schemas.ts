@@ -58,6 +58,8 @@ const outputs = new Map<string, z.ZodObject>(Object.entries({
   check_session_health: z.looseObject({
     status: z.enum(["MISSING", "HEALTHY", "WARNING", "EXPIRED", "UNREACHABLE"]),
     profile: z.string(), authenticated: z.boolean(), recommendation: z.string(),
+    markdownV3Permissions: z.object({ read: z.boolean(), write: z.boolean() }).optional()
+      .describe("Explicit notes.markdown.read and notes.markdown.write grants reported by Gate. Omitted if unknown. Verify operation availability before writing."),
   }),
   search_tools: z.looseObject({
     tier, total: count, nextOffset,

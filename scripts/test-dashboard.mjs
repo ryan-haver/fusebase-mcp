@@ -80,7 +80,7 @@ async function evidenceScenarios() {
       };
       const sweep = {
         ...stage, kind: 'live', name: 'Leftover sweep', status: id === 'failed-sweep' ? 'failed' : 'passed',
-        total: null, passed: null, called: ['get_page'], excluded: ['refresh_auth'], tools: 1,
+        total: null, passed: null, called: ['get_page'], excluded: ['refresh_auth', 'download_folder_file', 'get_page', 'get_group_access'], tools: 1, skipped: 4,
       };
       const checks = id === 'missing' ? [] : id === 'offline-only' ? [stage] : id === 'no-assertions' ? [sweep] : [stage, sweep];
       if (id === 'incomplete') checks[1].status = 'not-run';
@@ -104,7 +104,22 @@ async function evidenceScenarios() {
       if (id.startsWith('failed')) assert.equal(await page.locator('.stage .badge.danger').count(), 1);
       if (id === 'incomplete') await contains(page, 'Not run');
       if (id === 'offline-only') await contains(page, 'Offline only');
+      const skipped = page.getByTestId('skipped-tools');
+      assert.equal(await skipped.count(), Number(state === 'current' && id !== 'offline-only'), id + ' skipped tools');
+      const report = page.getByRole('link', { name: 'Focused live checks and limits' });
+      assert((await report.getAttribute('href')).endsWith('/' + evidence.source.commit + '/docs/LIVE-VALIDATION.md'));
       if (id === 'current') {
+        assert.equal(await skipped.locator('details').count(), 3);
+        assert.equal(await skipped.locator('.chips a').count(), 3);
+        assert.equal(await skipped.locator('code', { hasText: 'get_page' }).count(), 0);
+        await skipped.getByText('Standalone files (1)').click();
+        await contains(page, 'SHA-256 digest');
+        const file = skipped.getByRole('link', { name: 'download_folder_file' });
+        assert.equal(await file.getAttribute('href'), '/tools?tool=download_folder_file');
+        await page.setViewportSize({ width: 345, height: 850 });
+        await responsive(page, 'expanded skipped files');
+        await accessible(page, 'expanded skipped files');
+        await page.setViewportSize({ width: 1280, height: 880 });
         await button(page, /Sandbox 1/).click();
         assert.equal(await page.locator('.stage').count(), 1);
         await page.locator('.stage > summary').click();

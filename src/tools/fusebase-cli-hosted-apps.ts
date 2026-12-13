@@ -83,14 +83,20 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
 
   registerAnnotatedTool(server,
     "fusebase_cli_deploy",
-    "Deploy a FuseBase web application to production hosting via the FuseBase CLI.",
+    "Deploy one selected FuseBase app or all apps in the product. Supply app to limit the deployment. Set skipStoreProvision to avoid creating isolated stores.",
     {
       cwd: z.string().optional().describe("Project directory to deploy"),
-      environment: z.string().optional().describe("Named app environment from environments/<name>.json"),
+      app: z.string().trim().min(1).regex(/^[^-]/).optional().describe("One app ID, subdomain, name or path. Omit only to deploy the whole product."),
+      environment: z.string().trim().min(1).optional().describe("Named app environment from environments/<name>.json"),
+      skipStoreProvision: z.boolean().optional().describe("Prevent automatic provisioning of isolated stores during deployment"),
+      timeoutSeconds: z.number().int().min(30).max(1800).default(1500).describe("How long to wait for the CLI (30-1800 seconds). A remote build may continue after timeout. Check logs before retrying."),
     },
-    async ({ cwd, environment }) => {
+    async ({ cwd, app, environment, skipStoreProvision, timeoutSeconds }) => {
       try {
-        const res = await FusebaseCliManager.executeCommand("deploy", environment ? ["--env", environment] : [], cwd, 300000);
+        const args = environment ? ["--env", environment] : [];
+        if (app) args.push("--app", app);
+        if (skipStoreProvision) args.push("--skip-store-provision");
+        const res = await FusebaseCliManager.executeCommand("deploy", args, cwd, timeoutSeconds * 1000);
         return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
@@ -195,16 +201,21 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
 
   registerAnnotatedTool(server,
     "fusebase_cli_logs",
-    "Retrieve runtime or build logs for a deployed FuseBase app (fusebase remote-logs).",
+    "Read runtime or build logs by app ID and environment. A published frontend can lack backend logs. Use fusebase_cli_list_apps to confirm the target.",
     {
-      appPath: z.string().optional().describe("App (feature) ID of the deployed app; required for 'remote' and 'build'"),
+      appPath: z.string().trim().min(1).optional().describe("Deployed app ID from fusebase_cli_list_apps. Supply the feature ID."),
+      environment: z.string().trim().min(1).optional().describe("Named app environment from environments/<name>.json"),
+      logType: z.enum(["console", "system"]).optional().describe("Runtime only. Console output or system service logs."),
+      container: z.string().trim().min(1).optional().describe("Runtime only. Container name, for example api."),
+      from: z.iso.datetime({ offset: true }).optional().describe("Inclusive runtime log start, ISO 8601"),
+      to: z.iso.datetime({ offset: true }).optional().describe("Inclusive runtime log end, ISO 8601. Maximum window is 7 days."),
       lines: z.number().optional().describe("Number of runtime log entries to retrieve (1-1000; CLI default 100)"),
       type: z.enum(["remote", "build", "dev"]).optional().describe("Log source: 'remote' runtime logs (default), 'build' build logs. 'dev' is not available from the CLI (local dev output is printed by `fusebase dev start`)"),
       cwd: z.string().optional().describe("Project directory path"),
     },
-    async ({ appPath, lines, type, cwd }) => {
+    async ({ appPath, ...options }) => {
       try {
-        const res = await FusebaseCliManager.getLogs(appPath, { lines, type, cwd });
+        const res = await FusebaseCliManager.getLogs(appPath, options);
         return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
@@ -218,7 +229,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     {
       appIdOrPath: z.string().describe("App ID or directory path to update"),
       permissions: z.string().optional().describe("Dashboard view permissions (e.g. 'dashboardView.dashId:viewId.read,write')"),
-      access: z.string().optional().describe("Replacement access principals, e.g. 'visitor,orgRole:member'; read current app access before replacing"),
+      access: z.string().optional().describe("Complete replacement access list. An empty string removes every grant. Check the original list first."),
       syncGatePermissions: z.boolean().optional().describe("Analyze app code and merge required Gate permissions without pruning existing grants"),
       environment: z.string().optional().describe("Named app environment from environments/<name>.json"),
       devCommand: z.string().optional().describe("Deprecated: rejected with guidance to edit fusebase.json"),

@@ -25,6 +25,28 @@ afterEach(async () => {
 });
 
 describe("portal reads", () => {
+  it("keeps setup fields out of both MCP representations without changing the source", async () => {
+    const privateRecord = { ...portal, setupCode: "private-marker", settings: { setup_password: "private-marker", theme: "dark" } };
+    vi.spyOn(client, "listPortals").mockResolvedValue([privateRecord]);
+    vi.spyOn(client, "getPortal").mockResolvedValue(privateRecord);
+    vi.spyOn(client, "getWorkspacePortal").mockResolvedValue({ portals: [privateRecord] });
+    spy().mockResolvedValue({ portals: [privateRecord] });
+    server = await startServer(client, { tier: "all" });
+    for (const params of [
+      { name: "list_portals", arguments: {} },
+      { name: "get_portal", arguments: { portalId: "p" } },
+      { name: "get_workspace_portal", arguments: { workspaceId: "ws" } },
+      { name: "fusebase_direct_tool_call", arguments: { opId: "listPortals" } },
+    ]) {
+      const result = await server.mcp.callTool(params);
+      expect(result.isError).not.toBe(true);
+      for (const output of [result.content, result.structuredContent]) {
+        expect(JSON.stringify(output)).toContain("dark");
+        expect(JSON.stringify(output)).not.toMatch(/private-marker|setupCode|setup_password/);
+      }
+    }
+    expect(privateRecord.settings.setup_password).toBe("private-marker");
+  });
   it("returns the nested tree, matching leaf or projected header and style for the correct portal", async () => {
     const items = [{ ...menu, children: [page] }];
     const calls = spy()

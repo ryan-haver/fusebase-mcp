@@ -55,6 +55,10 @@
 .notice { padding: .75rem 1rem; border-radius: .45rem; font-size: .84rem; margin-top: 1rem; }
 .names summary { color: var(--primary); font-weight: 550; list-style: inside disclosure-closed; }
 .names[open] summary { list-style-type: disclosure-open; margin-bottom: .6rem; }
+.skipped-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
+.skipped-tools .names { padding-top: .8rem; font-size: .85rem; border-top: 1px solid var(--border); }
+.skipped-tools .chips { margin-top: .7rem; }
+.skipped-tools code { overflow-wrap: anywhere; }
 .unselected { margin-top: 1rem; font-size: .83rem; }
 .unselected li { margin: .3rem 0 .3rem 1rem; color: var(--muted-foreground); }
 .reading { display: flex; flex-direction: column; align-items: start; gap: .95rem; }

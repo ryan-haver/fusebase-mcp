@@ -7,7 +7,7 @@
 | Question | Where to look |
 | --- | --- |
 | Which commit and versions am I looking at? | [Overview](https://fusebase-mcp.thefusebase.app/) shows package, installed server SDK, modern protocol, snapshot time in UTC and the exact commit. A preview build may be ahead of the latest published release. |
-| What passed and what was skipped? | [Validation](https://fusebase-mcp.thefusebase.app/validation) lists selected stages. Open **Exceptions** and expand a stage. Export the public results for the run ID, source identity and counts. |
+| What passed and what was skipped? | [Validation](https://fusebase-mcp.thefusebase.app/validation) lists selected stages. Open **Exceptions** and expand a stage. **Skipped tools** groups tools without a recorded call by the setup needed to test them. See [focused checks](LIVE-VALIDATION.md) for separate runs. Export the public results for the run ID, source identity and counts. |
 | Will a tool be offered to my client? | Use [Tool catalog](https://fusebase-mcp.thefusebase.app/tools) to combine a profile with tier, connection, effect, feature and activity filters. Export the filtered set as JSON. Search with **Ctrl+K** or **Cmd+K**. |
 | How do I get a specific schema? | [Open a tool](https://fusebase-mcp.thefusebase.app/tools?tool=get_page_content) and copy its lookup. Call `search_tools` on your server for the exact nested schemas and defaults. |
 | Which features can I use? | [MCP features](https://fusebase-mcp.thefusebase.app/capabilities) compares the default and full tool sets by transport. Browse the actual prompts, resources, templates, skills and apps. A host also needs to support each optional feature. |

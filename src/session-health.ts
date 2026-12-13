@@ -28,7 +28,17 @@ export async function sessionHealth(client: FusebaseClient, profile?: string) {
 
   // The cookie probe uses a client without a bearer header, auto-refresh or Gate fallback.
   const [gate, dashboards, web] = await Promise.all([
-    probe(Boolean(bridge?.hasGate), async () => gatewayIdentity(await bridge!.whoami("gate"))),
+    probe(Boolean(bridge?.hasGate), async () => {
+      const reply = await bridge!.whoami("gate");
+      const grants = reply.auth?.permissions;
+      return {
+        ...gatewayIdentity(reply),
+        markdownV3: grants ? {
+          read: grants.includes("notes.markdown.read"),
+          write: grants.includes("notes.markdown.write"),
+        } : undefined,
+      };
+    }),
     probe(Boolean(bridge?.hasDashboards), async () => gatewayIdentity(await bridge!.whoami("dashboards"))),
     probe(hasCookie, async () => (await client.listWebWorkspaces()).length),
   ]);
@@ -67,6 +77,7 @@ export async function sessionHealth(client: FusebaseClient, profile?: string) {
     gateOrgId: identity?.orgId,
     gateDomain: identity?.orgDomain,
     permissionsCount: identity?.permissions.length,
+    markdownV3Permissions: identity?.markdownV3,
     dashboardsConfigured: Boolean(bridge?.hasDashboards),
     dashboardsConnected: dashboards.state === "connected",
     dashboardsOrgId: dash?.orgId,

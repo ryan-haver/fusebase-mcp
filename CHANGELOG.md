@@ -4,10 +4,17 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ## Unreleased (3.0.0-beta.2)
 
+### Live verification
+
+- Guard editor reads and writes against older Yjs replicas, including delete-only revisions. Confirm edits using a separate server read and stop on uncertain outcomes.
+- Report explicit Gate Markdown grants in `check_session_health`, validate file identity and integrity, and omit portal provisioning fields from metadata.
+- Target a single app and environment in hosted deployments, control store provisioning and wait time, send progress, and filter runtime logs by time and container. Access reviews warn before clearing all grants or allowing visitors.
+- Exercise approval forms, resource links, tool schemas, prompts, isolated workspaces and portal recovery. The [live verification report](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md) distinguishes standard runs from focused checks.
+
 ### Project dashboard
 
 - Rebuilt the [FuseBase MCP dashboard](https://fusebase-mcp.thefusebase.app/) around the server's own discovery responses and the recorded validation run. Compare tools with the last tagged catalog, inspect inputs and outputs, filter by client and connection, and follow links to the tested source.
-- Added a read-only option for ActivePieces during live tests. The dashboard reports skipped checks separately and distinguishes calls from successful assertions.
+- Added a read-only option for ActivePieces during live tests. The dashboard distinguishes calls from successful assertions and groups skipped tools by the setup needed to test them.
 
 ### FuseBase compatibility
 

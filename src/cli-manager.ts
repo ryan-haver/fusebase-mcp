@@ -6,7 +6,7 @@
 import { checkCancelled, reportProgress, requestSignal } from "./request-context.js";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { publicErrorMessage } from "./error-redaction.js";
+import { publicErrorMessage, redactLogFields } from "./error-redaction.js";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -247,6 +247,12 @@ export class FusebaseCliManager {
       let stdout = "";
       let stderr = "";
       let settled = false;
+      // Long builds can be quiet while FuseBase provisions the backend. Send a
+      // fixed message so clients can extend their idle timeout without logging CLI data.
+      const progress = timeoutMs > 30_000
+        ? setInterval(() => reportProgress("Waiting for the FuseBase CLI"), 15_000)
+        : undefined;
+      progress?.unref();
 
       let received = 0;
       const collect = (data: string | Buffer, stream: "out" | "err") => {
@@ -271,6 +277,7 @@ export class FusebaseCliManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearInterval(progress);
         signal?.removeEventListener("abort", onAbort);
         child.stdout?.off("data", onStdout);
         child.stderr?.off("data", onStderr);
@@ -278,7 +285,9 @@ export class FusebaseCliManager {
         child.off("error", onError);
         // Keep swallowing late errors (e.g. from killing it) so they can't crash the server.
         child.on("error", () => {});
-        resolve({ ...result, stdout: result.success ? result.stdout : publicErrorMessage(result.stdout), stderr: publicErrorMessage(result.stderr) });
+        const log = ["init", "update", "deploy", "remote-logs"].includes(subcommand);
+        const output = result.success && log ? redactLogFields(result.stdout) : result.stdout;
+        resolve({ ...result, stdout: result.success ? output : publicErrorMessage(output), stderr: publicErrorMessage(result.stderr) });
       };
 
       const onClose = (code: number | null) => {
@@ -293,7 +302,10 @@ export class FusebaseCliManager {
         finish({
           success: false,
           stdout,
-          stderr: stderr + `\nCommand timed out after ${timeoutMs}ms.`,
+          stderr: `Command timed out after ${timeoutMs}ms. ` +
+            (subcommand === "deploy"
+              ? "The remote deployment may still be running. Check fusebase_cli_list_apps and fusebase_cli_logs (type build) before retrying."
+              : "Check for any changes before retrying.") + "\n" + stderr,
           exitCode: -2,
         });
       }, timeoutMs);
@@ -418,7 +430,10 @@ export class FusebaseCliManager {
    */
   static async getLogs(
     appId?: string,
-    options?: { lines?: number; type?: "remote" | "build" | "dev"; cwd?: string },
+    options?: {
+      lines?: number; type?: "remote" | "build" | "dev"; cwd?: string; environment?: string;
+      logType?: "console" | "system"; from?: string; to?: string; container?: string;
+    },
   ): Promise<{ success: boolean; stdout: string; stderr: string; exitCode: number | null }> {
     const type = options?.type ?? "remote";
     if (type === "dev") {
@@ -432,10 +447,21 @@ export class FusebaseCliManager {
     if (!appId) {
       return { success: false, stdout: "", stderr: "An app ID is required to fetch remote logs.", exitCode: -5 };
     }
-    if (type === "build") return this.executeCommand("remote-logs", ["build", appId], options?.cwd, 15000);
-
-    const args = ["runtime", appId];
-    if (options?.lines) args.push("--tail", String(Math.min(1000, Math.max(1, Math.floor(options.lines)))));
+    const { environment, logType, from, to, container, lines } = options ?? {};
+    if (type === "build" && (logType || from || to || container)) {
+      return { success: false, stdout: "", stderr: "Runtime filters cannot be applied to build logs.", exitCode: -5 };
+    }
+    const duration = from && to ? Date.parse(to) - Date.parse(from) : 0;
+    if (!Number.isFinite(duration) || duration < 0 || duration > 7 * 86_400_000) {
+      return { success: false, stdout: "", stderr: "Choose a chronological log window of at most seven days.", exitCode: -5 };
+    }
+    const args = [type === "build" ? "build" : "runtime", appId];
+    if (type !== "build" && lines !== undefined) args.push("--tail", String(Math.min(1000, Math.max(1, Math.floor(lines)))));
+    if (logType) args.push("--type", logType);
+    if (from) args.push("--from", from);
+    if (to) args.push("--to", to);
+    if (container) args.push("--container", container);
+    if (environment) args.push("--env", environment);
     return this.executeCommand("remote-logs", args, options?.cwd, 15000);
   }
 

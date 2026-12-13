@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { appendApiLog, atomicWrite, cachePath } from "../../src/runtime-data.js";
 import { downloadRoot } from "../../src/tools/helpers.js";
 import { automationItems, listedTokens, cleanOwned, ownedItems, paginate, paginateCursor } from "../live/lib/cleanup-policy.js";
-import { coverageAttempt, journalMutation, readJournal, ownedFixtures } from "../live/lib/fixture-journal.js";
+import { coverageAttempt, journalMutation, readJournal, ownedFixtures, withFixtureJournal } from "../live/lib/fixture-journal.js";
 import { isReadOperation } from "../../src/tool-effects.js";
 
 let dir: string;
@@ -58,6 +58,15 @@ describe("REV-04/05/11 fixture safety", () => {
     expect(fallback).not.toHaveBeenCalled();
     expect(readJournal().map(e => e.event)).toEqual(["started", "uncertain"]);
     await expect(Promise.resolve().then(() => ownedFixtures(readJournal(), "test-workspace", "test-org"))).rejects.toThrow("uncertain");
+  });
+  it("isolates temporary workspace writes even when the run fails", async () => {
+    const file = join(dir, "other-workspace.jsonl");
+    await expect(withFixtureJournal(file, async () => {
+      await journalMutation("copy_page", { workspaceId: "temporary" }, async () => ({ pageId: "copy", destinationWorkspaceId: "temporary" }));
+      throw new Error("interrupted");
+    })).rejects.toThrow("interrupted");
+    expect(ownedFixtures(readJournal(file), "temporary", "test-org")).toEqual([{ kind: "page", id: "copy", workspaceId: "temporary" }]);
+    expect(readJournal()).toEqual([]);
   });
   it("records exact created IDs and refuses a different tenant journal", async () => {
     await journalMutation("create_page", {}, async () => ({ id: "owned-page" }));

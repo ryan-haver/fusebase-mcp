@@ -14,12 +14,50 @@ vi.mock("child_process", async (importOriginal) => {
 import { spawn } from "child_process";
 import { EventEmitter } from "events";
 import { FusebaseCliManager } from "../../src/cli-manager.js";
+import { withRequest, type RequestExtra } from "../../src/request-context.js";
 import { startServer } from "./helpers/server.js";
 
 const ok = { success: true, stdout: "ok", stderr: "", exitCode: 0 };
 
 describe("current CLI contract", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("targets one hosted app and prevents store provisioning on request", async () => {
+    const exec = vi.spyOn(FusebaseCliManager, "executeCommand").mockResolvedValue(ok);
+    const session = await startServer(undefined, { tier: "all" });
+    try {
+      const result = await session.callText("fusebase_cli_deploy", { app: "apps/status", environment: "qa", cwd: ".", skipStoreProvision: true, timeoutSeconds: 900 });
+      expect(result.isError).toBe(false);
+      expect(exec).toHaveBeenCalledExactlyOnceWith("deploy", ["--env", "qa", "--app", "apps/status", "--skip-store-provision"], ".", 900_000);
+      const blank = await session.callText("fusebase_cli_deploy", { app: "  " });
+      expect(blank.isError).toBe(true);
+      expect(exec).toHaveBeenCalledTimes(1);
+      await session.callText("fusebase_cli_deploy", { cwd: "." });
+      expect(exec).toHaveBeenLastCalledWith("deploy", [], ".", 1_500_000);
+      for (const timeoutSeconds of [0, 29, 30.5, 1801]) {
+        expect((await session.callText("fusebase_cli_deploy", { timeoutSeconds })).isError).toBe(true);
+      }
+      expect(exec).toHaveBeenCalledTimes(2);
+    } finally { await session.close(); }
+  });
+
+  it("passes supported runtime filters to the log reader and rejects ambiguous requests", async () => {
+    const exec = vi.spyOn(FusebaseCliManager, "executeCommand").mockResolvedValue(ok);
+    const session = await startServer(undefined, { tier: "all" });
+    try {
+      const start = "2026-12-01T12:00:00Z";
+      const end = "2026-12-08T12:00:00Z";
+      const read = (args: Record<string, unknown>) => session.callText("fusebase_cli_logs", { appPath: "app", environment: "qa", ...args });
+      expect((await read({ logType: "system", from: start, to: end, container: "api", lines: 42 })).isError).toBe(false);
+      expect(exec).toHaveBeenCalledWith("remote-logs", ["runtime", "app", "--tail", "42", "--type", "system", "--from", start, "--to", end, "--container", "api", "--env", "qa"], undefined, 15000);
+      expect((await read({ type: "build" })).isError).toBe(false);
+      expect(exec).toHaveBeenLastCalledWith("remote-logs", ["build", "app", "--env", "qa"], undefined, 15000);
+      for (const input of [{ type: "build", from: start }, { from: end, to: start }, { from: start, to: "2026-12-08T12:00:01Z" }]) {
+        expect((await read(input)).isError).toBe(true);
+      }
+      expect(exec).toHaveBeenCalledTimes(2);
+    } finally { await session.close(); }
+  });
 
   it("defaults updates to a CLI-only preview without Git checkpoints", async () => {
     const exec = vi.spyOn(FusebaseCliManager, "executeCommand").mockResolvedValue(ok);
@@ -191,6 +229,7 @@ describe("executeCommand timeout (COR-14)", () => {
     const res = await FusebaseCliManager.executeCommand("deploy", [], undefined, 20);
     expect(res.exitCode).toBe(-2);
     expect(res.stderr).toMatch(/timed out/);
+    expect(res.stderr).toContain("fusebase_cli_logs");
 
     expect(spawn).toHaveBeenCalledTimes(2);
     const [cmd, args, opts] = vi.mocked(spawn).mock.calls[1];
@@ -198,6 +237,42 @@ describe("executeCommand timeout (COR-14)", () => {
     expect(args).toEqual(["/pid", "4242", "/T", "/F"]);
     expect(opts?.shell).toBeFalsy();
     expect(children[0].kill).not.toHaveBeenCalled();
+  });
+
+  it("reports long CLI waits without relaying child output or leaving timers", async () => {
+    const children = setup("linux", "/usr/local/bin/fusebase");
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const mcpReq = { signal: new AbortController().signal, _meta: { progressToken: "build" }, notify };
+    vi.useFakeTimers();
+    try {
+      await withRequest({ mcpReq } as unknown as RequestExtra, async () => {
+        const pending = FusebaseCliManager.executeCommand("deploy", [], undefined, 1_200_000);
+        children[0].stdout.emit("data", "private build details");
+        vi.advanceTimersByTime(31_000);
+        const messages = notify.mock.calls.map(([event]) => event.params.message);
+        expect(messages.filter(message => message === "Waiting for the FuseBase CLI")).toHaveLength(2);
+        expect(JSON.stringify(messages)).not.toContain("private build details");
+        children[0].emit("close", 0);
+        expect((await pending).success).toBe(true);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["deploy", "remote-logs", "init", "update"])("redacts successful %s logs without dropping useful lines", async command => {
+    const children = setup("linux", "/usr/local/bin/fusebase");
+    const pending = FusebaseCliManager.executeCommand(command);
+    const child = children[0];
+    child.stdout.emit("data", "stage complete\n".repeat(220) + 'Authorization: Bearer TEST_PRIVATE_VALUE\n');
+    child.stdout.emit("data", '{"setupCode":"TEST_PRIVATE_VALUE","status":"ready"}\n');
+    child.stdout.emit("data", "https://example.invalid/app?key=TEST_PRIVATE_VALUE\nDeployment complete");
+    child.emit("close", 0);
+    const result = await pending;
+    expect(result.success).toBe(true);
+    expect(result.stdout).not.toContain("TEST_PRIVATE_VALUE");
+    expect(result.stdout).toContain('"status":"ready"');
+    expect(result.stdout).toContain("Deployment complete");
+    expect(result.stdout.length).toBeGreaterThan(3000);
   });
 
   it("redacts failed CLI output before returning it to tools", async () => {

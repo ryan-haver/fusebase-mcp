@@ -28,6 +28,7 @@
  */
 
 import * as Y from "yjs";
+import { EditorVersions } from "./editor-versions.js";
 import { publicErrorMessage } from "./error-redaction.js";
 import { checkCancelled, reportProgress, requestSignal, requestTimeout, waitForRequest } from "./request-context.js";
 import { keyedWriteLock } from "./write-lock.js";
@@ -1105,12 +1106,13 @@ export async function writeContentViaWebSocket(
   options: EditorWriteOptions = {},
 ): Promise<WriteResult> {
   // One write per page at a time in this process, so concurrent replaces can't interleave (CON-5).
-  const key = JSON.stringify([host, workspaceId, pageId]);
+  const key = pageKey(host, workspaceId, pageId);
   return withPageLock(key, async () => {
     checkCancelled();
     reportProgress("Synchronizing with the page editor");
-    const sent = await sendContentUpdate(host, workspaceId, pageId, cookie, blocks, options, knownPageState.get(key));
-    if (!sent.success || (!sent.pending && !sent.rootIds)) return { success: sent.success, error: sent.error, unconfirmed: sent.unconfirmed };
+    const sent = await retryOlderSnapshot("write", options.timeout ?? 20000, timeout =>
+      sendContentUpdate(host, workspaceId, pageId, cookie, blocks, { ...options, timeout }, knownPageState.get(key)));
+    if (!sent.success || (!sent.pending && !sent.rootIds)) return stripPending(sent);
     const confirmed = await confirmUpdate(host, workspaceId, pageId, cookie, sent.pending, sent.rootIds);
     if (!confirmed.success || !confirmed.doc) return stripDoc(confirmed);
     if (sent.rootIds) {
@@ -1128,6 +1130,12 @@ export interface WriteResult {
   error?: string;
   /** Set when the update was sent but the server could not be shown to hold it. Don't blindly retry an append. */
   unconfirmed?: boolean;
+  /** An older snapshot was rejected before any edit was sent. */
+  stale?: boolean;
+}
+
+function stripPending({ success, error, unconfirmed, stale }: WriteResult): WriteResult {
+  return { success, error, unconfirmed, stale };
 }
 
 function stripDoc(result: WriteResult & { doc?: Y.Doc }): WriteResult {
@@ -1202,6 +1210,34 @@ export class ConfirmedPageCache {
 }
 
 const knownPageState = new ConfirmedPageCache();
+const editorVersions = new EditorVersions();
+const pageKey = (host: string, workspaceId: string, pageId: string) => JSON.stringify([host, workspaceId, pageId]);
+
+// The editor may route consecutive sockets to different replicas. Only a known
+// older snapshot is retryable here. In particular never retry a sent write.
+const staleSnapshot = { success: false, stale: true, error: "The editor returned an older page revision. Re-read the page before editing." } as const;
+async function retryOlderSnapshot<T extends { success: boolean; stale?: boolean }>(
+  kind: "read" | "write", timeout: number, attempt: (remaining: number) => Promise<T>,
+): Promise<T> {
+  const end = Date.now() + timeout;
+  let result = await attempt(timeout);
+  // Three or more versions can remain in rotation for minutes. Give the
+  // editor time to settle between sockets and bound both time and attempts.
+  for (let retry = 1; retry <= 14; retry++) {
+    const delay = Math.min(400, 100 * retry);
+    if (!result.stale || end - Date.now() <= delay) break;
+    checkCancelled();
+    reportProgress("Waiting for the current editor revision");
+    await waitForRequest(delay);
+    const remaining = end - Date.now();
+    if (remaining <= 0) break;
+    const next = await attempt(remaining);
+    // A transport failure after an older snapshot cannot establish freshness.
+    if (kind === "read" && !next.success && !next.stale) return result;
+    result = next;
+  }
+  return result;
+}
 
 /**
  * Merge `known` (what this process last wrote to the page) into `doc` (the server's copy),
@@ -1247,7 +1283,8 @@ async function confirmUpdate(
   for (const delayMs of CONFIRM_DELAYS_MS) {
     reportProgress("Verifying the editor update");
     await waitForRequest(delayMs);
-    const read = await readContentViaWebSocket(host, workspaceId, pageId, cookie, { timeout: 10000 });
+    // Confirmation already has a retry budget. Avoid nesting the normal read loop.
+    const read = await readEditorSnapshot(host, workspaceId, pageId, cookie, 10000);
     if (read.success && read.doc) {
       // A delete-only update has no new clock. Verify the actual result, even for an empty page.
       if (pending ? docHasUpdate(read.doc, pending) : rootIds && verifyReplacement(read.doc, rootIds).success) {
@@ -1278,6 +1315,7 @@ async function sendContentUpdate(
   known: Uint8Array | undefined,
 ): Promise<WriteResult & { pending?: PendingUpdate; rootIds?: string[] }> {
   const { replace = true, timeout = 20000 } = options;
+  const deadline = Date.now() + timeout;
 
   // Step 1: Get JWT
   let jwt: string;
@@ -1311,7 +1349,7 @@ async function sendContentUpdate(
       ? "Cancelled after the update was sent. Verify the page before retrying."
       : "Cancelled before sending the page update." });
     signal?.addEventListener("abort", cancel, { once: true });
-    const timeoutId = setTimeout(() => (sent ? doneAfterSend() : done({ success: false, error: "Timeout" })), timeout);
+    const timeoutId = setTimeout(() => (sent ? doneAfterSend() : done({ success: false, error: "Timeout" })), Math.max(1, deadline - Date.now()));
 
     ws.on("error", (e: Error) => (sent ? doneAfterSend() : done({ success: false, error: `WebSocket error: ${e.message}` })));
     ws.on("close", (code: number, reason: Buffer) => {
@@ -1330,6 +1368,10 @@ async function sendContentUpdate(
       applyYjsUpdate(ydoc, update);
       if (!snapshot) return;
       wrote = true;
+      if (!editorVersions.accept(pageKey(host, workspaceId, pageId), ydoc, false)) {
+        done(staleSnapshot);
+        return;
+      }
       const diff = composeUpdate(ydoc, known, () => {
         assertContentUnchanged(ydoc, options);
         if (replace) {
@@ -1371,7 +1413,7 @@ async function sendContentUpdate(
       });
     }, (error) => {
       if (sent) return doneAfterSend();
-      done({ success: false, error: `Write failed: ${publicErrorMessage(error)}` });
+      done({ success: false, error: publicErrorMessage(error) });
     });
   });
 }
@@ -1390,8 +1432,23 @@ export async function readContentViaWebSocket(
   pageId: string,
   cookie: string,
   options: { timeout?: number } = {},
-): Promise<{ success: boolean; html?: string; doc?: Y.Doc; error?: string }> {
-  const { timeout = 15000 } = options;
+): Promise<EditorRead> {
+  return retryOlderSnapshot("read", options.timeout ?? 15000, timeout =>
+    readEditorSnapshot(host, workspaceId, pageId, cookie, timeout));
+}
+
+interface EditorRead {
+  success: boolean;
+  html?: string;
+  doc?: Y.Doc;
+  error?: string;
+  stale?: boolean;
+}
+
+async function readEditorSnapshot(
+  host: string, workspaceId: string, pageId: string, cookie: string, timeout: number,
+): Promise<EditorRead> {
+  const deadline = Date.now() + timeout;
 
   // Step 1: Get JWT
   let jwt: string;
@@ -1408,7 +1465,7 @@ export async function readContentViaWebSocket(
     const ws = editorSocket(host, workspaceId, pageId, cookie, jwt, ydoc);
     let resolved = false;
     let settleTimer: NodeJS.Timeout | null = null;
-    const done = (result: { success: boolean; html?: string; doc?: Y.Doc; error?: string }) => {
+    const done = (result: EditorRead) => {
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = null;
@@ -1422,7 +1479,9 @@ export async function readContentViaWebSocket(
     };
     const finish = () => {
       try {
-        done({ success: true, html: decodeYDocToHtml(ydoc), doc: ydoc });
+        const html = decodeYDocToHtml(ydoc);
+        done(editorVersions.accept(pageKey(host, workspaceId, pageId), ydoc)
+          ? { success: true, html, doc: ydoc } : staleSnapshot);
       } catch (e) {
         done({ success: false, error: `Could not decode page content: ${(e as Error).message}` });
       }
@@ -1430,7 +1489,7 @@ export async function readContentViaWebSocket(
 
     const cancel = () => done({ success: false, error: "Editor read cancelled." });
     signal?.addEventListener("abort", cancel, { once: true });
-    const timeoutId = setTimeout(() => done({ success: false, error: "Timeout" }), timeout);
+    const timeoutId = setTimeout(() => done({ success: false, error: "Timeout" }), Math.max(1, deadline - Date.now()));
 
     ws.on("error", (e: Error) => done({ success: false, error: `WebSocket error: ${e.message}` }));
     ws.on("close", (code: number, reason: Buffer) => {

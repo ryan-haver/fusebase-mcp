@@ -36,6 +36,42 @@ function Result({ stage }: { stage: Stage }) {
   </details>
 }
 
+const requirements = [
+  ['Account changes', 'Use a dedicated login. Save the sidebar setting before changing it and allow time for interactive sign-in.', /^(refresh_auth|set_sidebar_collapsed)$/],
+  ['Portal email', 'Use a controlled inbox outside the organization. Revoke both links and remove the test membership.', /^(invite_portal_client|create_portal_magic_link)$/],
+  ['Hosted apps', 'Use a disposable product with verified cleanup. Inspect the exact app ID before deploying or changing access.', /^fusebase_cli_/],
+  ['Standalone files', 'Choose a sandbox file in the workspace tree. Verify its original SHA-256 digest after downloading.', /^(download|list)_folder_file/],
+  ['Workflow execution', 'Use an isolated test project and flow. Confirm that every action is safe to run.', /_automation_|^fusebase_work_trigger_n8n$/],
+  ['Agent execution', 'Use a disposable test agent and an approved public source. Check the stored answer before cleanup.', /^fusebase_work_/],
+  ['Gate access', 'Use a short-lived read-only test token. Verify its scope and revocation.', /^fusebase_token_(create|get|revoke)$/],
+  ['Store changes', 'Choose a dedicated development store. New stores and snapshots can persist after testing.', /isolated_store/],
+  ['Workspace and portal', 'Use a separate workspace and an invite-only portal. Check sharing and remove both fixtures afterward.', /portal|^(copy_page|set_page_favorite|create_workspace_tag|attach_gate_file|trash_workspace_items)$/],
+  ['Other checks', 'Review the tool requirements and the selected test stage before running it.', /.*/],
+] as const
+
+function SkippedTools() {
+  if (!run.excluded.size) return null
+  const groups = new Map<string, { note: string; names: string[] }>()
+  for (const name of [...run.excluded].sort()) {
+    const [label, note] = requirements.find(([, , pattern]) => pattern.test(name))!
+    const group = groups.get(label) ?? { note, names: [] }
+    group.names.push(name)
+    groups.set(label, group)
+  }
+  return <Card className="skipped-tools" data-testid="skipped-tools">
+    <div className="row">
+      <h2>Skipped tools</h2>
+      <More to="/tools?activity=Skipped">View {run.excluded.size} in catalog</More>
+    </div>
+    <p className="fine">These tools had skipped checks and no recorded calls in this run. Expand a group to see what a separate test needs.</p>
+    {Array.from(groups, ([label, { note, names }]) => <details key={label} className="names">
+      <summary>{label} ({names.length})</summary>
+      <p className="fine">{note}</p>
+      <div className="chips">{names.map(tool => <Link key={tool} to={catalogLink({ tool })}><code>{tool}</code></Link>)}</div>
+    </details>)}
+  </Card>
+}
+
 export function Validation() {
   const [filter, setFilter] = useState('All')
   const issues = run.checks.filter(s => s.status !== 'passed' || s.gaps || s.skipped)
@@ -82,6 +118,7 @@ export function Validation() {
       </details>}
     </Card>
 
+    <SkippedTools />
     <div className="duo lower">
       <Card className="identity"><h2>Run details</h2>
         <dl className="facts-list">
@@ -100,6 +137,7 @@ export function Validation() {
           <p>Each tool counts once across recorded stages. A call can include a test that expects a refusal. A tool may have other checks that were skipped.</p>
         </> : <p>No tool names were recorded for this revision. Aggregate assertions alone cannot establish tool coverage.</p>}
         <p>Test results describe one selection. For continuous integration, see <External href={repo + '/actions?query=sha%3A' + sha}>GitHub Actions</External>. To check a connection, run <code>check_session_health</code> in your own client.</p>
+        <p><External href={docs + 'LIVE-VALIDATION.md'}>Focused live checks and limits</External> cover additional runs. Their results are kept separate from this snapshot.</p>
         <External href={docs + 'TESTING.md'}>How validation works ↗</External>
       </Card>
     </div>

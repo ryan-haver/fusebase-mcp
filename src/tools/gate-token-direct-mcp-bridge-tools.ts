@@ -1,3 +1,4 @@
+import { portalMetadata } from "./portals.js";
 import { registerAnnotatedTool } from "./registry.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -339,7 +340,8 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
         if (!client.gateBridge) {
           throw new Error("Direct operations require a Gate or Dashboards token.");
         }
-        const result = await client.gateBridge.toolCall(opId, args || {}, target, { applyDefaults, acceptJsonValue: true });
+        const raw = await client.gateBridge.toolCall(opId, args || {}, target, { applyDefaults, acceptJsonValue: true });
+        const result = /^(?:listPortals|getPortal|createPortal|updatePortal)$/i.test(opId) ? portalMetadata(raw) : raw;
         // Arbitrary API responses can contain reserved fields. Give every response a predictable envelope.
         return {
           content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }],

@@ -128,7 +128,7 @@ npm run bundle     # optional desktop and plugin builds
 The offline suite builds, type-checks, lints, verifies the generated inventory and runs isolated tests. The package smoke test installs a production tarball in a temporary consumer and can contact the npm registry. **Live tests can create, change or delete records and send email.** Read [Testing](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md) before using them.
 
 - [Contributing](https://github.com/ryan-haver/fusebase-mcp/blob/master/CONTRIBUTING.md) and [security reporting](SECURITY.md)
-- [Upstream contract review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/UPSTREAM-COMPATIBILITY.md) and [previous live validation](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md)
-- [November review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/REVIEW-2026-11-03.md) and [dashboard guide](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/DASHBOARD.md). The [published results](https://fusebase-mcp.thefusebase.app/validation) cover the revision shown there.
+- [Upstream contract review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/UPSTREAM-COMPATIBILITY.md)
+- [Live verification and remaining gaps](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md) and [dashboard guide](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/DASHBOARD.md). The [published results](https://fusebase-mcp.thefusebase.app/validation) cover the revision shown there.
 
 Licensed under the [MIT License](LICENSE).

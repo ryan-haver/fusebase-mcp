@@ -160,9 +160,21 @@ describe("current Gate notes and files", () => {
     expect(call).toHaveBeenLastCalledWith("listWorkspaceNotesByTag", { workspaceId, tag: "Design" });
   });
 
+  it.each([
+    { files: [child] }, { files: [parent, parent] }, { files: [{ ...parent, workspaceId: "different" }] },
+    { files: [parent], workspaceId: "different" },
+  ])("rejects inconsistent file listings before paging %j", async payload => {
+    const { client, call } = setup();
+    call.mockResolvedValueOnce(payload);
+    server = await startServer(client, { tier: "all" });
+    const res = await server.callText("list_folder_files", { workspaceId, limit: 1 });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/another folder|repeated ID|workspace/);
+  });
+
   it("exposes page-tree files separately from attachments", async () => {
     const { client, call } = setup();
-    call.mockResolvedValueOnce({ files: [{ ...child, size: 0, mimeType: "application/pdf" }, parent] });
+    call.mockResolvedValueOnce({ files: [{ ...child, parentId: "default", size: 0, mimeType: "application/pdf" }, parent] });
     server = await startServer(client, { tier: "all" });
     const res = await server.callText("list_folder_files", { workspaceId, limit: 1 });
     expect(JSON.parse(res.text)).toMatchObject({ total: 2, nextOffset: 1, files: [{ id: "c", filename: "Child", size: 0 }] });

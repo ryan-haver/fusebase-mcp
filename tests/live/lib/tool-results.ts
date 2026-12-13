@@ -32,14 +32,15 @@ type CliResult = { success: boolean; stdout: string; stderr: string; exitCode: n
 
 interface Results {
   fusebase_cli_status: import("../../../src/cli-manager.js").CliStatus;
-  list_folder_files: { parentId: string; files: Fields[] };
+  list_folder_files: { workspaceId: string; parentId: string; files: Fields[]; nextOffset: number | null; total: number };
   get_portal_pages: Fields[];
-  list_portal_blocks: { blocks: { blockId: string }[] };
-  get_portal_block: { blockId: string; draftOnly: boolean };
+  list_portal_blocks: { blocks: { blockId: string; draftOnly: boolean; type: string }[] };
+  get_portal_block: { blockId: string; draftOnly: boolean; type: string };
   fusebase_discover_operations: Fields;
   check_session_health: {
     status: string; authenticated: boolean; authMode: string; ageHours: number | null; workspaceCount: number | null;
     gateError?: string; error?: string; tenantMismatch?: boolean;
+    markdownV3Permissions?: { read: boolean; write: boolean };
   };
   list_agent_profiles: { profiles: Fields[] };
   list_workspaces: Result<FusebaseClient["listWorkspaces"]>;

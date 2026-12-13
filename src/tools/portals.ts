@@ -5,6 +5,16 @@ import type { ClientProvider } from "../client.js";
 import { GateDirectory } from "../gate-directory.js";
 import { errorResult, jsonResponse, namedResult, jsonResult } from "./helpers.js";
 
+// Web and Gate sometimes include provisioning data beside ordinary portal metadata.
+// Filter only portal records, before producing either representation for MCP clients.
+export function portalMetadata(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(portalMetadata);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !/^(?:setup(?:[-_]?(?:code|password|token|secret))?|password|(?:access|refresh|auth)[-_]?token|secret|api[-_]?key)$/i.test(key))
+    .map(([key, item]) => [key, portalMetadata(item)]));
+}
+
 export function registerPortalsTools(server: McpServer, getClient: ClientProvider): void {
   // === Portals ===
 
@@ -19,7 +29,7 @@ export function registerPortalsTools(server: McpServer, getClient: ClientProvide
       const client = await getClient(profile);
       try {
         const portals = await client.listPortals(workspaceId);
-        return jsonResponse(portals, "portals");
+        return jsonResponse(portalMetadata(portals), "portals");
       } catch (error) {
         return errorResult(error);
       }
@@ -41,7 +51,7 @@ export function registerPortalsTools(server: McpServer, getClient: ClientProvide
         if (noteId && pageId && noteId !== pageId) throw new Error("noteId and pageId disagree. Provide a single page.");
         const effectiveNoteId = noteId || pageId;
         const pages = await client.getPortalPages(workspaceId, effectiveNoteId, portalId);
-        return jsonResponse(pages, "pages");
+        return jsonResponse(portalMetadata(pages), "pages");
       } catch (error) {
         return errorResult(error);
       }
@@ -127,7 +137,7 @@ export function registerPortalsTools(server: McpServer, getClient: ClientProvide
       const client = await getClient(profile);
       try {
         const portal = await client.getPortal(portalId);
-        return namedResult(portal, "portal");
+        return namedResult(portalMetadata(portal), "portal");
       } catch (error) {
         return errorResult(error);
       }
@@ -198,7 +208,7 @@ export function registerPortalsTools(server: McpServer, getClient: ClientProvide
       const client = await getClient(profile);
       try {
         const theme = await client.getPortalTheme({ workspaceId, portalId, portalDomain });
-        return namedResult(theme, "theme");
+        return namedResult(portalMetadata(theme), "theme");
       } catch (error) {
         return errorResult(error);
       }
@@ -216,7 +226,7 @@ export function registerPortalsTools(server: McpServer, getClient: ClientProvide
       const client = await getClient(profile);
       try {
         const menu = await client.getPortalNavigationMenu(workspaceId);
-        return namedResult(menu, "menu");
+        return namedResult(portalMetadata(menu), "menu");
       } catch (error) {
         return errorResult(error);
       }
@@ -234,7 +244,7 @@ export function registerPortalsTools(server: McpServer, getClient: ClientProvide
       const client = await getClient(profile);
       try {
         const portal = await client.getWorkspacePortal(workspaceId);
-        return namedResult(portal, "portal");
+        return namedResult(portalMetadata(portal), "portal");
       } catch (error) {
         return errorResult(error);
       }

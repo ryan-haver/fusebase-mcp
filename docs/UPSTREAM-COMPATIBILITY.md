@@ -1,5 +1,9 @@
 # FuseBase upstream compatibility review
 
+## December 13, 2026 live check
+
+Gate listed 225 operations and Dashboards listed 28. The tested Gate identity lacked the two native Markdown grants. All five native Markdown operations checked by discovery were unavailable to this identity. Classic page reads, writes and attachments passed independently. See [live validation](LIVE-VALIDATION.md) for the limits of this run.
+
 ## December 12, 2026 contract review
 
 Reviewed public documentation, published type declarations and the operation catalog and prompts visible to one account. This review used read-only discovery. It made no upstream test writes. The [connection guide](TOKEN-ROUTES.md) describes how the [local tool catalog](TOOLS.md) maps to these interfaces.

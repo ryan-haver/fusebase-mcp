@@ -71,8 +71,9 @@ in `scratch/agent-validation-*.json`. The full data suite runs it with
 op run --account <your-account>.1password.com --env-file=.env -- npx tsx scripts/test-all.ts --live-only
 ```
 
-- They run only in the sandbox workspace named by `FUSEBASE_WORKSPACE_ID`, never "the first
-  workspace". They create real content there and delete it again.
+- Standard workspace checks target `FUSEBASE_WORKSPACE_ID` explicitly. They create real
+  content there and remove it afterward. The separate workspace, portal email and
+  account-wide checks below require their own opt-ins.
 - Secrets come from 1Password (see [1PASSWORD.md](1PASSWORD.md)). Run everything under one `op run`.
 - The full live suites require a dedicated, unfiltered local sandbox and access to workstation-only
   tools. Run `npm run guides:fetch` once to populate the local help articles used by the guide
@@ -106,7 +107,14 @@ require a browser login; a prepared test is not counted as a successful live ver
 
 The `fusebase_cli_init` wrapper passes `--yes --skip-git` and allows five minutes for setup.
 This makes fixture initialization noninteractive without initializing or syncing a Git remote.
-Initialization creates a remote product; arrange cleanup before using it for disposable tests.
+Initialization creates a remote product. Before testing, verify the product removal route and
+your ability to revoke automatically provisioned tokens. See the
+[official CLI smoke tests](https://github.com/fusebase-dev/fusebase-cli/blob/main/test/e2e/README.md).
+Record the before-state, generate a unique product name and reconcile the org, product and
+app IDs against independent reads. Deploy only that app with `skipStoreProvision: true`.
+If the CLI times out, check the deployment status and logs before retrying. Remove only the
+test product and its newly issued tokens, then check the product list, exact app lookup,
+public hostname and token list. Never run this lifecycle against the real status dashboard.
 
 The data-validation suite also tests secret declarations and sidecar add/list/remove through
 the installed official CLI in a disposable `scratch/cli-validation-*` project. These checks
@@ -118,10 +126,13 @@ Some checks need additional fixtures or explicit opt-ins:
 | Variable | Scope |
 | --- | --- |
 | `FUSEBASE_TEST_AUTOMATIONS=read-only` | Keep organization-wide ActivePieces checks read-only during standard runs. The runner reports skipped fixture and execution checks. The focused automation stage requires write access. |
-| `FUSEBASE_TEST_PUBLISH_PORTAL=1` | Temporarily publish a new QA page to the existing sandbox portal, check its portal records and blocks, then delete the page. Only enable this on a designated test portal. |
+| `FUSEBASE_TEST_MCP_EXTENSIONS=1` | Start an independent read-only stdio client for the sandbox page lifecycle. Verify progress and task completion, then compare the task and page event hashes with the fresh HTML resource. Allow an extra 30 seconds for the advertised poll interval. Use separately from token comparison. |
+| `FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1` | Create a separate workspace and invite-only portal. Verify favorites, tags, copies, Trash, private attachment reuse, page sharing, menus and draft blocks. Remove the temporary portal and workspace. No invitation or draft publication. Requires local hybrid auth and organization administration rights. |
+| `FUSEBASE_TEST_FOLDER_FILE_ID` and `FUSEBASE_TEST_FOLDER_FILE_SHA256` | Read one designated standalone file from the sandbox. Use a synthetic file of at most 10 MiB and the original 64-digit SHA-256 hex digest. Set `FUSEBASE_TEST_FOLDER_ID` for a subfolder (default `default`). The test checks the listing, size and downloaded bytes. A page attachment cannot serve as this fixture. |
+| `FUSEBASE_TEST_PUBLISH_PORTAL=1` | Enable portal sharing on a new QA page in the existing sandbox, check its portal records and available blocks, then delete the page. Only enable this on a designated test portal. |
 | `FUSEBASE_TEST_ISSUE_TOKEN=1` | Issue a one-hour organization token with `notes.read`, verify its metadata, revoke it and confirm revocation. Otherwise, token listing, catalog and identity checks still run. |
 | `FUSEBASE_TEST_CREATE_SQL_STORE=1` | Create the reusable `qa-val-store` if absent. Tests use only its `dev` stage and delete each run's rows; the store and migration table persist. |
-| `FUSEBASE_TEST_SEND_EMAIL=1`, `FUSEBASE_TEST_INVITE_EMAIL`, and `FUSEBASE_TEST_CLIENT_FULL_ACCESS=true|false` | Permit portal invitation/link tests using the designated client address and explicit access scope. These can change membership; API success does not verify email delivery or link activation. |
+| `FUSEBASE_TEST_SEND_EMAIL=1` and `FUSEBASE_TEST_INVITE_EMAIL` | Permit the focused email stage to send a restricted client invitation and sign-in link to the designated address. This changes membership temporarily. Confirm delivery and link activation separately. |
 | `FUSEBASE_TEST_ACCOUNT_PREFERENCES=1` | Flip and restore the account-wide sidebar preference. |
 | `FUSEBASE_TEST_WORK_AGENTS=1` | Create an isolated QA agent; verify execution, continuation, saved answers, actual web scraping and source text; delete its threads and agent afterward. |
 | `FUSEBASE_TEST_REFRESH_AUTH=1` | Launch browser authentication and replace the cached cookie. |
@@ -213,10 +224,22 @@ The report uses the supplied JSONL path, then `LIVE_TOKEN_COVERAGE_FILE`, then t
 
 Use `npm run test:all -- --stage="Focused automation"` (or `Account preferences`,
 `Authentication refresh`, `Agent execution`, `Portal email lifecycle`) to record focused evidence.
+To exercise portal writes without email, enable `FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1`
+for **Live data validation**. Leave both the shared portal and email options off. Use a
+local hybrid connection with token comparison disabled. The suite keeps a separate
+`workspace-fixtures.jsonl` next to the main fixture journal. It verifies page IDs and
+the workspace marker before moving a copy to Trash. It checks both private attachments
+against the original bytes. A portal menu can stay empty even when the sharing flag is set.
+The draft check verifies the matching block and confirms the underlying note stays private.
+
+If interrupted, retain the run directory. Review `workspace.json` for the isolated workflow
+or `portal.json` for the email stage. Both support the recovery command below with the
+same organization configured. Stop if the workspace title, domain or IDs have changed.
+
 Email also requires `FUSEBASE_TEST_SEND_EMAIL=1` and `FUSEBASE_TEST_INVITE_EMAIL`; it refuses an existing
 organization member, creates a disposable workspace/portal, verifies invitation and link issuance,
 and revokes links/removes access/deletes the fixture in cleanup. API success does not prove inbox
-delivery or browser activation. Recovery: `npx tsx tests/live/portal-email-e2e.ts --recover=<journal>`.
+delivery or browser activation. Use `npx tsx tests/live/portal-email-e2e.ts --recover=<journal>` for cleanup only.
 
 Each standard live run journals mutations before sending under `scratch/live-runs/<run-id>/`.
 An uncertain write is never retried with another credential. Inspect its request IDs and fresh upstream

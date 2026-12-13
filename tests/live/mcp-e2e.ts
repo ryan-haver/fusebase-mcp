@@ -8,9 +8,8 @@ import { confirmNotFound } from "./lib/harness.js";
  *
  * Spawns dist/index.js over stdio (core tier) and, against the sandbox workspace from
  * FUSEBASE_WORKSPACE_ID, checks:
- *  1. Resources: >= 3 static resources; fusebase://workspaces lists the sandbox workspace;
- *     fusebase://guides/index and fusebase://work/connectors return expected content; >= 3 templates.
- *  2. Prompts: exactly 17 prompts with the expected names; six prompts return non-empty messages.
+ *  1. Discover 10 resources and 10 templates. Read the packaged apps, skills and a local guide.
+ *  2. Render all 17 prompts, including two with a fresh sandbox page. Check parameter completion.
  *  3. Tools: exactly 36 core tools incl. CRUD primitives; set_tool_tier("all") yields exactly 200
  *     tools incl. the listed extended tools.
  *  4. Profiles & session: list_agent_profiles (>= 1), switch_active_profile, check_session_health
@@ -21,7 +20,7 @@ import { confirmNotFound } from "./lib/harness.js";
  *  6. create_interactive_app_page embeds an iframe; page deleted afterwards.
  *  7. fusebase_cli_status returns a well-formed status (installed or not).
  *  8. Automations: list_automation_pieces, create/delete flow, flags, user, folder create/delete.
- *     Each call is skipped only if ActivePieces rejects with 402/403 (not enabled for the org).
+ *     Read-only automation mode excludes writes. Account access can also limit availability.
  *  9. Portals: check_portal_availability; if ENABLED, list_portal_clients and list_portals for the
  *     sandbox; if the sandbox has a portal, get_portal, theme, navigation and workspace portal.
  * 10. fusebase_swarm_init creates a swarm database (deleted afterwards).
@@ -56,6 +55,7 @@ import {
   findUserVar,
 } from "./lib/harness.js";
 
+import { observePage, startPageObserver } from "./lib/page-observer.js";
 import { resourceText, verifyProtocol } from "./lib/protocol-contract.js";
 
 /** ActivePieces automation rejected the org (plan/feature not enabled). */
@@ -171,6 +171,7 @@ async function main() {
   console.log(`Sandbox workspace: ${workspaceId}`);
 
   const client = await connectMcp("fusebase-test-client", { tier: "core", fullCatalog: true });
+  let observer: Client | undefined;
   const pagesToCleanup = new Set<string>();
   const foldersToCleanup: string[] = [];
   const databasesToCleanup: string[] = [];
@@ -228,6 +229,10 @@ async function main() {
       }
     });
 
+    const pageUri = `fusebase://workspaces/${workspaceId}/pages/${pageId}`;
+    if (process.env.FUSEBASE_TEST_MCP_EXTENSIONS === "1") observer = await startPageObserver();
+    const checkObservation = observer && await observePage(observer, workspaceId, pageId,
+      resourceText(await client.readResource({ uri: pageUri }), pageUri));
     await new Promise((r) => setTimeout(r, 2000));
     await callTool(client, "append_page_content", {
       workspaceId,
@@ -251,9 +256,56 @@ async function main() {
       );
     });
 
-    const pageUri = `fusebase://workspaces/${workspaceId}/pages/${pageId}`;
     const pageResourceHtml = resourceText(await client.readResource({ uri: pageUri }), pageUri);
     assertIncludes(pageResourceHtml, "Base Header", "page resource template readback");
+    assertIncludes(pageResourceHtml, "Appended Section", "page resource preserves confirmed append");
+    for (const name of ["summarize-page", "audit-page-governance"]) {
+      const prompt = await client.getPrompt({ name, arguments: { workspaceId, pageId } });
+      const messages = JSON.stringify(prompt.messages);
+      assertIncludes(messages, "Base Header", name);
+      assertIncludes(messages, "Appended Section", name);
+    }
+    const links = await client.callTool({
+      name: "search_pages", arguments: { workspaceId, query: pageTitle, match: "title", includeLinks: true },
+    });
+    assert(!links.isError && Array.isArray(links.content) &&
+      links.content.some(part => part.type === "resource_link" && part.uri === pageUri + "/markdown"),
+    "search links the exact QA page");
+    const mdUri = pageUri + "/markdown";
+    const linkedPage = resourceText(await client.readResource({ uri: mdUri }), mdUri);
+    assertIncludes(linkedPage, "Appended Section", "linked page contains the appended text");
+    const completion = await client.complete({
+      ref: { type: "ref/prompt", name: "summarize-page" }, argument: { name: "pageId", value: pageId.slice(0, 3) },
+      context: { arguments: { workspaceId } },
+    });
+    assert(completion.completion.values.includes(pageId), "page ID completion is scoped to this workspace");
+    const chunk = async (offset: number, contentHash?: string) => {
+      const res = await client.callTool({
+        name: "get_page_content", arguments: { workspaceId, pageId, format: "html", offset, contentHash, maxLength: 128 },
+      });
+      assert(!res.isError && Array.isArray(res.content), "read page chunk");
+      const first = res.content[0];
+      assert(first?.type === "text" && typeof first.text === "string", "chunk text");
+      const meta = res.structuredContent;
+      assertObject(meta, "chunk metadata");
+      assertEqual(meta.offset, offset, "page content offset");
+      assertString(meta.contentHash, "page hash");
+      if (contentHash) assertEqual(meta.contentHash, contentHash, "consistent page hash");
+      assert(meta.nextOffset === null || (typeof meta.nextOffset === "number" && meta.nextOffset > offset),
+        "pagination advances");
+      return { text: first.text as string, next: meta.nextOffset, hash: meta.contentHash };
+    };
+    let part = await chunk(0);
+    let assembled = part.text;
+    assert(part.next !== null, "page spans multiple chunks");
+    while (part.next !== null) {
+      assert(assembled.length < pageResourceHtml.length, "chunk reads are bounded by page length");
+      part = await chunk(part.next, part.hash);
+      assembled += part.text;
+    }
+    assertEqual(assembled, pageResourceHtml, "all chunks reassemble to the HTML resource");
+
+    if (checkObservation) await checkObservation(pageResourceHtml);
 
     // A folder to move the page into, so each move is a real change of parent.
     const moveFolderTitle = `E2E Move Target ${Date.now()}`;
@@ -650,7 +702,7 @@ async function main() {
     for (const id of flowsToCleanup) await cleanup(`automation flow ${id}`, "delete_automation_flow", { flowId: id });
     for (const id of automationFoldersToCleanup) await cleanup(`automation folder ${id}`, "delete_automation_folder", { folderId: id });
     for (const id of databasesToCleanup) await cleanup(`database ${id}`, "delete_database", { databaseId: id });
-    await client.close();
+    try { await observer?.close(); } finally { await client.close(); }
   }
 }
 

@@ -21,11 +21,27 @@ it("probes both token routes freshly without hiding a failed web session", async
   expect(result).toMatchObject({
     status: "WARNING", gateConnected: true, dashboardsConnected: false,
     authenticated: true, permissionsCount: 1, authMode: "HYBRID",
+    markdownV3Permissions: { read: false, write: false },
     routes: { gate: { state: "connected" }, dashboards: { state: "failed" }, web: { state: "failed" } },
   });
   expect(JSON.stringify(result)).not.toContain("never-echo");
   expect(whoami).toHaveBeenCalledTimes(2);
   expect(fallback).not.toHaveBeenCalled();
+});
+
+it.each([
+  [["notes.markdown.read", "notes.write"], { read: true, write: false }],
+  [["notes.markdown.write", "notes.read"], { read: false, write: true }],
+  [["notes.markdown.read", "notes.markdown.write"], { read: true, write: true }],
+  [undefined, undefined],
+] as const)("reports explicit native Markdown grants separately from health %j", async (permissions, expected) => {
+  const whoami = vi.fn(async () => ({ auth: { org: { id: "unit-org" }, permissions } }));
+  const client = fakeClient({ getCookie: () => "", gateBridge: { isConfigured: true, hasGate: true, whoami } });
+  const result = await sessionHealth(client);
+  const payload = JSON.parse(result.content[0].text);
+  expect(payload.status).toBe("HEALTHY");
+  expect(payload.markdownV3Permissions).toEqual(expected);
+  expect(whoami).toHaveBeenCalledExactlyOnceWith("gate");
 });
 
 it("handles Dashboards-only and distinguishes transport problems from expiry", async () => {

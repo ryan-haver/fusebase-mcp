@@ -27,7 +27,9 @@ describe("automation auth headers (COR-5)", () => {
   });
 
   it.each([
-    [new Response("upstream failure", { status: 503 }), /HTTP 503/],
+    [new Response("upstream failure", { status: 503 }), /HTTP 503.*Retry later/],
+    [new Response("rate limit", { status: 429 }), /HTTP 429.*Retry later/],
+    [new Response("access denied", { status: 403 }), /HTTP 403.*permissions/],
     [new Response("not JSON"), /invalid JSON/],
     [Response.json({ token: "only" }), /project ID/],
     [Response.json({ projectId: "only" }), /token/],

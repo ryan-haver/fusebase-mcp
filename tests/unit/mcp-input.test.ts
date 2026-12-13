@@ -82,6 +82,31 @@ it("supports strict operator policy and retains direct input for non-interactive
   }
 });
 
+it("previews access removal and visitor access in the hosted app review", async () => {
+  const { server } = createFusebaseServer({ buildClient: () => fakeClient(), allTools: true });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  const connection = serveStdio(() => server, { transport: taskTransport(remote, server) });
+  const client = new Client({ name: "app-review", version: "1" }, { versionNegotiation: { mode: "auto" }, capabilities });
+  const messages: string[] = [];
+  client.setRequestHandler("elicitation/create", request => {
+    messages.push(request.params.message);
+    return { action: "decline" as const };
+  });
+  const update = vi.spyOn(FusebaseCliManager, "updateApp").mockRejectedValue(new Error("Unexpected update"));
+  try {
+    await client.connect(local);
+    for (const access of ["", "orgRole:owner, visitor", "orgRole:owner"]) {
+      const result = await client.callTool({ name: "fusebase_cli_app_update", arguments: { appIdOrPath: "test-app", access } });
+      expect(result.isError).toBe(true);
+    }
+    expect(messages[0]).toContain("removes ALL app access grants");
+    expect(messages[1]).toContain("visitor access");
+    expect(messages[2]).toContain("replaces the entire app access list");
+    expect(messages[2]).not.toContain("visitor access");
+    expect(update).not.toHaveBeenCalled();
+  } finally { update.mockRestore(); await client.close(); await connection.close(); }
+});
+
 it("requires strict approval for sharing, bulk edits, publication and hosted changes without starting the operation", async () => {
   const runtime = new ToolRuntime(1);
   const session = await startServer(fakeClient(), { review: "destructive", tier: "all", runtime });
@@ -94,6 +119,10 @@ it("requires strict approval for sharing, bulk edits, publication and hosted cha
       ["update_automation_flow", { flowId: "flow", type: "CHANGE_STATUS", status: "ENABLED" }],
       ["fusebase_token_create", { name: "example", scopes: [], permissions: [] }],
       ["batch_put_database_data", { dashboardId: "d", viewId: "v", rows: [{ root_index_value: "id", values: { key: 1 } }] }],
+      ["fusebase_cli_init", { name: "sample" }],
+      ["create_portal", { workspaceId: "ws", name: "Demo", domain: "demo.example.org", accessMode: "invite-only" }],
+      ["create_isolated_store", { alias: "qa-store" }],
+      ["create_isolated_store_checkpoint", { storeId: "qa", stage: "dev", label: "qa", confirm: true }],
       ["fusebase_cli_deploy", {}],
       ["fusebase_cli_app_update", { appIdOrPath: "sample" }],
     ];

@@ -47,7 +47,7 @@ const searchHit = note.extend({
   contentVersion: z.enum(["markdown_v3", "v2"]),
   snippet: z.string().nullish(),
 });
-const folderFile = note.pick({ globalId: true, parentId: true, createdAt: true, updatedAt: true }).extend({
+const folderFile = note.pick({ globalId: true, workspaceId: true, parentId: true, createdAt: true, updatedAt: true }).extend({
   title: z.string(),
   mimeType: z.string().nullish(),
   size: z.number().nonnegative().nullish(),
@@ -186,7 +186,12 @@ export async function searchGatePages(bridge: Bridge, workspaceId: string, optio
 
 export async function listGateFiles(bridge: Bridge, workspaceId: string, parentId: string, offset: number, limit: number) {
   const result: unknown = await bridge.toolCall("listWorkspaceFiles", { workspaceId, parentId });
+  verifyNoteWorkspace(result, workspaceId);
   const files = parseList(result, "listWorkspaceFiles", "files", folderFile);
+  checkPageEntries(files, workspaceId);
+  if (files.some(file => file.parentId && file.parentId !== parentId)) {
+    throw new Error("Gate returned a file from another folder. Refresh the folder listing before proceeding.");
+  }
   return {
     workspaceId, parentId, total: files.length,
     nextOffset: offset + limit < files.length ? offset + limit : null,

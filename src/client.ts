@@ -258,7 +258,10 @@ export class FusebaseClient {
     } as RequestInit));
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      throw new Error(`Automation sign-in failed (HTTP ${res.status}). Check the web session and automation permissions.`);
+      const advice = res.status === 429 || res.status >= 500
+        ? "Automation service temporarily unavailable. Retry later. No automation action was sent."
+        : "Check the web session and automation permissions.";
+      throw new Error(`Automation sign-in failed (HTTP ${res.status}). ${advice}`);
     }
     const text = await readBoundedText(res, 1024 * 1024);
     let value: unknown;
@@ -1741,6 +1744,7 @@ export class FusebaseClient {
   /** Preserve the source format. Markdown containing HTML examples must not be run through an HTML parser. */
   async readPageDocument(workspaceId: string, noteId: string): Promise<{ text: string; format: "html" | "markdown" }> {
     let wsError: string | undefined;
+    let stale = false;
     if (this.cookie) {
       try {
         const { readContentViaWebSocket } = await import("./yjs-ws-writer.js");
@@ -1748,10 +1752,14 @@ export class FusebaseClient {
         // An empty page is a valid result, not a failure.
         if (result.success) return { text: result.html ?? "", format: "html" };
         wsError = result.error;
+        stale = result.stale === true;
       } catch (err) {
         wsError = publicErrorMessage(err);
       }
-      if (!this.gateBridge?.hasGate) throw new Error(`Page content read failed: ${wsError}`);
+      checkCancelled();
+      // Gate Markdown has no comparable Yjs revision. A fallback here could
+      // incorrectly validate a stale chunk or emit a spurious change event.
+      if (stale || !this.gateBridge?.hasGate) throw new Error(`Page content read failed: ${wsError}`);
       console.warn(`[client] WebSocket getPageContent failed (${wsError}), falling back to Gate bridge...`);
     }
     if (this.gateBridge?.hasGate) {

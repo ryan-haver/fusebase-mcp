@@ -1,11 +1,78 @@
-# Live validation — November 3, 2026
+# Live validation
+
+## December 13, 2026
+
+**194 of 200 tool names were exercised across multiple runs**, including 22 of the 23
+additions to the 177-tool catalog. A call can be a preview, a local operation or a
+deliberate rejection. This count measures calls. Use the [dashboard](https://fusebase-mcp.thefusebase.app/validation)
+for the exact build, stages, assertions, skips and cleanup status of one recorded run.
+
+The local server used TypeScript SDK 2.5.0 and negotiated MCP `2026-07-28` with modern
+clients. The tests also used legacy clients. Upstream negotiation and grants are separate.
+[Gate and Dashboards](UPSTREAM-COMPATIBILITY.md) exposed 225 and 28 operations respectively.
+The local catalog has 36 core tools and 164 additional tools. Permissions and transport
+policy can reduce the catalog.
+
+### Evidence by run
+
+| Scope | Outcome |
+| --- | --- |
+| Baseline [0826c1e](https://github.com/ryan-haver/fusebase-mcp/commit/0826c1efd0528aabf11c281ca2bbb4478bd4958a) on Node 26.15 | All 12 stages passed. 1,073 unit tests and 2,019 live assertions passed. The live stages called 167 unique tools and recorded 37 skips across stages. Cleanup passed. |
+| Additional data checks during development | All seven selected stages passed, including 735 live assertions, 176 distinct tool calls by name and the leftover sweep. There were 24 skips. These overlap the baseline. |
+| Account checks | 16 assertions passed. Read, changed and restored the sidebar preference. Refreshed sign-in and verified the saved session from a new server process. The cleanup stage passed. |
+| Focused checks | Separate tests covered server features, file reuse, portal invitation, token lifecycle, a store checkpoint and a hosted app. The connected FuseBase integration also verified a disabled flow and creation and removal of an empty folder. Both existing flows retained their project, version, status and folder assignment. |
+
+The three recorded runs above cover 181 distinct names. The focused checks add 13.
+The evidence spans the baseline and subsequent changes. Do not add the assertion counts,
+treat an accepted write as a read-back, or apply a historical pass to a different commit.
+
+### What was verified
+
+| Area | Observations |
+| --- | --- |
+| [MCP v2](MCP-V2.md) | Stdio and loopback HTTP with live upstream data. Checked discovery, server card and conditional requests, progress, cancellation, guided search, declined and approved edits, typed resource links, scoped completion and notifications. All nine eligible reads were promoted to tasks. Polled results and the notification stream agreed. |
+| Page consistency | Compared SHA-256 digests of the actual page, background reads and page-change events after edits. Checked stale chunks and guarded replacements. Independently checked a schema-change event. A live replica occasionally returned older content. The editor now compares clocks and deleted ranges, retries stale snapshots before editing and never retries a submitted edit on that basis. |
+| Workspace data | Page and folder lifecycle, tasks, comments, block conversion, views, relations, rows, group access, development SQL, AI responses, thread continuation and web extraction with independent read-back. Copies, favorites, tags, Trash and private attachment reuse were verified in a separate workspace. Downloaded attachment bytes matched the source. |
+| Portals | Read back the share flag in both directions and verified an unpublished draft block by list and detail. A restricted invitation and sign-in request were accepted. Independent reads verified the temporary client and two issued links. Both links were revoked. Membership, pending invitation, portal and workspace were absent after cleanup. Inbox delivery and browser activation were not confirmed. |
+| Tokens and storage | Verified the exact scope and revocation of a one-hour `notes.read` token. Created one dedicated QA store and one development checkpoint with a physical snapshot. Both persist by design. |
+| Hosted CLI | Initialized a disposable product with no Git remote, changed and restored owner-only app access, deployed only that app without store provisioning, and matched the build ID, frontend marker, authenticated JSON response and console logs. Unauthenticated backend access returned 401. System logs also returned service events. Revoked the four temporary tokens and removed the product. Both hostname paths and the app and product app-list lookups returned 404. The original product and token sets remained intact. |
+
+### Limits and reliability
+
+- Six tool names were outside this live sample. `download_folder_file` needs a designated
+  standalone workspace file with a known digest. The sandbox lacked one. Page attachments
+  use a different route. The five flow operations were `create_automation_flow`,
+  `update_automation_flow`, `delete_automation_flow`, `trigger_automation_flow` and
+  `fusebase_work_trigger_n8n`. No flow was created, changed, run or removed.
+- Gate declined discovery of all five native Markdown operations because the test identity
+  lacked `notes.markdown.read` and `notes.markdown.write`. Classic editing passed. No grants
+  were broadened. Check `check_session_health` before choosing the native format.
+- The CLI self-update used its dry run. Sidecars and secret declarations used local
+  configuration. No real secret values were provisioned. The first hosted build failed
+  after the old five-minute client timeout. The replacement build used the backend port
+  from the hosting environment. Check build status before retrying a timeout. Runtime
+  logs lagged the successful request by several minutes.
+- One protocol rerun stopped when ActivePieces sign-in returned HTTP 503. Cleanup was
+  verified against the original journal after the service recovered. A separate successful
+  data run rechecked read access. The failed run remains a failure.
+- OAuth tests used a controlled issuer. Telemetry checks used an in-memory exporter.
+  No external identity provider or collector deployment was certified. Browser checks
+  covered the explorer and dashboard, including narrow viewports. Protocol conformance
+  tests cover the selected scenarios only.
+
+For reproduction, see [Testing](TESTING.md) for stage selection, opt-ins, write verification
+and recovery. Keep raw logs, recipient identities, credentials and fixture journals private.
+
+---
+
+## Historical report for November 3, 2026
 
 This report summarizes tests against an explicitly configured sandbox account. Account
 identifiers, recipient addresses, login links, credentials, browser state and raw responses
 are deliberately excluded. Detailed run journals and screenshots stay in ignored local
 storage. These results establish the tested behavior, not universal API or token coverage.
 
-## Results
+### Results
 
 | Area | Verified behavior |
 | --- | --- |
@@ -20,7 +87,7 @@ storage. These results establish the tested behavior, not universal API or token
 | AI agents | Exact response, same-thread continuation and independently read stored assistant answers. |
 | Web extraction | A real upstream `scrape_web_page` call targeted the test URL. Extracted text matched an independent HTTP fetch and the persisted assistant answer. |
 
-## Validation counts
+### Validation counts
 
 - All five offline stages passed: typecheck, lint, build, unit tests and tool/README audit.
 - **468 unit tests passed**, with no expected failures.
@@ -38,7 +105,7 @@ storage. These results establish the tested behavior, not universal API or token
   session cookie. Later hybrid portal/agent checks do not change that tally; see
   [TOKEN-COVERAGE.md](TOKEN-COVERAGE.md).
 
-## Cleanup
+### Cleanup
 
 Fresh reads confirmed removal of temporary pages, tasks, tables/databases, flows, hosted
 products/apps, associated Gate tokens, AI agents and their conversations. For the email
@@ -52,7 +119,7 @@ storage because local deletion was blocked. They are not release artifacts, and 
 associated remote tokens were revoked. No local logs, credentials or browser state belong
 in a commit.
 
-## Limits and reliability observations
+### Limits and reliability observations
 
 - The tested credentials lack permission for the separate Paperclip Work-agent API.
   Successful AI Assistant execution does not establish Paperclip access. Discover the
@@ -68,7 +135,7 @@ in a commit.
 - The expanded suite passed on the current Node runtime. Earlier tests passed on the
   supported minimum Node 22.19, but the entire expanded suite has not been repeated there.
 
-## Repeatable checks
+### Repeatable checks
 
 See [TESTING.md](TESTING.md) for credentials, sandbox selection, opt-ins and cleanup rules.
 The focused agent suite is `npm run test:agents -- --execute`; the automation and account

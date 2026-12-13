@@ -1,5 +1,5 @@
-/** Public diagnostics only. Never apply this to successful API data or created tokens. */
-const SECRET_FIELD = /(["']?(?:authorization|proxy-authorization|cookie|set-cookie|x-secret|x-api-key|api[-_]?key|(?:(?:access|refresh|id)[-_]?)?token|password|secret|client[-_]?secret|eversessionid|session[-_]?id|confirmEmail)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,}\]]+)/gi;
+/** Diagnostics and CLI logs only. Never apply this to successful API data or created tokens. */
+const SECRET_FIELD = /(["']?(?:authorization|proxy-authorization|cookie|set-cookie|x-secret|x-api-key|api[-_]?key|(?:(?:access|refresh|id)[-_]?)?token|password|secret|client[-_]?secret|eversessionid|session[-_]?id|confirmEmail|setup[-_]?(?:code|password|token))["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,}\]]+)/gi;
 
 /** Remove userinfo, queries and fragments from diagnostic URLs, including magic links. */
 export function redactDiagnosticUrl(value: string): string {
@@ -29,11 +29,16 @@ function sanitize(text: string, limit: number, depth = 0): string {
       }
     } catch { /* Plain text or incomplete JSON: redact fields below. */ }
   }
-  out = out.replace(/https?:\/\/[^\s<>"'\\]+/gi, redactDiagnosticUrl);
+  out = redactLogFields(out);
+  return out.length > limit ? out.slice(0, limit) + "\u2026" : out;
+}
+
+/** Preserve CLI logs and JSON structure without the truncation used for errors. */
+export function redactLogFields(text: string): string {
+  let out = text.replace(/https?:\/\/[^\s<>"'\\]+/gi, redactDiagnosticUrl);
   out = out.replace(SECRET_FIELD, "$1\"[redacted]\"");
   // Bearer credentials can also appear without a field name.
-  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+={0,2}/gi, "Bearer [redacted]");
-  return out.length > limit ? out.slice(0, limit) + "…" : out;
+  return out.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+={0,2}/gi, "Bearer [redacted]");
 }
 
 export function redactUpstreamDetail(text: string): string {

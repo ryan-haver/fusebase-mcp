@@ -50,6 +50,9 @@ import * as path from "path";
 import { createHash } from "node:crypto";
 import type { FusebaseTask } from "../../src/types.js";
 import type { ListedFolder } from "./lib/tool-results.js";
+import { verifyFolderFile } from "./lib/folder-file.js";
+import { resourceText, linkedJsonResource } from "./lib/protocol-contract.js";
+import { disposableWorkspaceEnabled, verifyDisposableWorkspace } from "./lib/disposable-workspace.js";
 import { validateCliDeclarations } from "./lib/cli-fixture.js";
 import { verifyExecutableAutomation } from "./lib/automation-fixture.js";
 import { verifyExecutableAgent } from "./lib/agent-fixture.js";
@@ -326,16 +329,17 @@ async function main() {
   console.log("================================================================================\n");
 
   const targetWsId = requireSandboxWorkspace();
+  const disposable = disposableWorkspaceEnabled();
 
   const client = await connectMcp("fusebase-data-validator", { tier: "all", fullCatalog: true });
   try {
-    await runAllSuites(client, targetWsId);
+    await runAllSuites(client, targetWsId, disposable);
   } finally {
     await client.close().catch((e) => console.error(`⚠️  Failed to close MCP client: ${errMsg(e)}`));
   }
 }
 
-async function runAllSuites(client: Client, targetWsId: string) {
+async function runAllSuites(client: Client, targetWsId: string, disposable: boolean) {
   console.log("✅ Connected to the MCP test server.\n");
 
   const toolsList = await client.listTools();
@@ -396,18 +400,20 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertArray(groups.value.groups, "workspace groups");
     assert(groups.value.groups.length === Math.min(1, groups.value.total), "group limit and total agree");
     ok("list_org_groups", "Checked the sandbox workspace's assigned groups");
-    const group = groups.value.groups[0];
+    const assigned = groups.value.groups[0];
+    const group = assigned ?? (await optional("list_org_groups", GATE_UNAVAILABLE,
+      () => callTool(client, "list_org_groups", { limit: 1 })))?.value.groups[0];
     if (group) {
       assertString(group.id, "group id");
-      assertString(group.role, "workspace group role");
+      if (assigned) assertString(group.role, "workspace group role");
       const access = await optional("get_group_access", GATE_UNAVAILABLE,
         () => callTool(client, "get_group_access", { groupId: group.id, limit: 1 }));
       if (access) {
         assert(access.value.group.id === group.id, "group identity");
-        assertArray(access.value.assignments, "group assignments", 1);
-        ok("get_group_access", "Checked one group assignment without listing member identities");
+        assertArray(access.value.assignments, "group assignments", assigned ? 1 : 0);
+        ok("get_group_access", "Checked group access without listing member identities");
       }
-    } else skip("get_group_access", "no assigned groups in the sandbox workspace");
+    } else skip("get_group_access", "no available organization group");
   } else skip("get_group_access", "group access unavailable");
 
   const orgFeatures = await callTool(client, "get_org_features");
@@ -480,11 +486,11 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assertArray(listing.value.files, "list_folder_files.files");
       assertEqual(listing.value.files.length, 0, "new folder starts empty");
     }
-    skip("download_folder_file", "the fixture has no standalone file. In-page attachments are tested separately");
-    skip("attach_gate_file", "Gate multipart uploads create public files. The fixture uses web attachments only.");
-    skip("create_workspace_tag", "workspace tags persist beyond page cleanup");
-    skip("set_page_favorite", "changes a personal preference that may be unavailable for service accounts");
-    skipAll(["copy_page", "trash_workspace_items"], "no dedicated Gate Trash fixture and recovery workflow");
+    await verifyFolderFile(client, targetWsId);
+    if (!disposable) {
+      skipAll(["attach_gate_file", "create_workspace_tag", "set_page_favorite", "copy_page", "trash_workspace_items"],
+        "Requires a new disposable workspace. Set FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1.");
+    }
   } catch (e) {
     await deleteFolder();
     throw e;
@@ -884,7 +890,13 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
       const taskDesc = await callTool(client, "get_task_description", { workspaceId: targetWsId, taskId });
       assertJson(taskDesc, "get_task_description");
-      ok("get_task_description", "Verified task details readback");
+      const linkedTask = await linkedJsonResource(client, "search_tasks", { workspaceId: targetWsId, query: taskTitle },
+        `fusebase://workspaces/${targetWsId}/tasks/${taskId}/description`);
+      assertObject(linkedTask, "task resource");
+      assertEqual(linkedTask.taskId, taskId, "task resource identity");
+      assertEqual(linkedTask.workspaceId, targetWsId, "task resource workspace");
+      assertJson(linkedTask.description, "task description from resource");
+      ok("get_task_description", "Verified task details and the task search resource link");
 
       const timeTracking = await callTool(client, "get_task_time_tracking", { workspaceId: targetWsId, taskId });
       assertJson(timeTracking, "get_task_time_tracking");
@@ -947,7 +959,11 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assertArray(db.dashboards, "get_database_detail.data.dashboards", 1);
       assert(db.dashboards.some((d) => d.global_id === dashboardId), `Database ${databaseId} should contain dashboard ${dashboardId}`);
     });
-    ok("get_database_detail", "Verified database root metadata");
+    const databaseUri = "fusebase://databases/" + databaseId;
+    const database = JSON.parse(resourceText(await client.readResource({ uri: databaseUri }), databaseUri));
+    assertEqual(database.data?.title, dbTitle, "database resource title");
+    assertEqual(database.data?.global_id, databaseId, "database resource ID");
+    ok("get_database_detail", "Verified database metadata and its MCP resource");
 
     const dbSchema = await callTool(client, "get_database_schema", { dashboardId, viewId });
     assertArray(dbSchema, "get_database_schema (columns)");
@@ -958,6 +974,15 @@ async function runAllSuites(client: Client, targetWsId: string) {
     if (compact) {
       assertArray(compact.value.dashboards, "list_dashboards.dashboards", 1);
       assert(compact.value.dashboards.some(d => d.dashboardId === dashboardId), "new table in dashboard discovery");
+      const linked = await linkedJsonResource(client, "list_dashboards", { databaseId },
+        `fusebase://dashboards/${dashboardId}/views/${viewId}/schema`);
+      assertObject(linked, "linked schema");
+      assertArray(linked.columns, "linked columns");
+      assertEqual(linked.columns.length, dbSchema.length, "linked column count");
+      const current = await client.callTool({ name: "get_database_schema", arguments: { dashboardId, viewId, includeHash: true } });
+      assertObject(current.structuredContent, "schema output");
+      assert(!current.isError && typeof linked.schemaHash === "string" && linked.schemaHash === current.structuredContent.schemaHash,
+        "schema hash agrees between the resource and tool");
     }
 
     const wsDatabases = await callTool(client, "list_databases", { orgId });
@@ -1040,7 +1065,19 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assert(!!row, `Row ${targetRowUuid} should be returned by get_database_rows`);
       assertEqual(row.cells?.[columnKey], "Verified 100%", `row ${targetRowUuid} cells.${columnKey}`);
     });
-    ok("update_database_cell", "Updated cell value to 'Verified 100%'");
+    const linkedRow = await linkedJsonResource(client, "get_database_rows", { dashboardId, viewId, rowIds: [targetRowUuid] },
+      `fusebase://dashboards/${dashboardId}/views/${viewId}/rows/${targetRowUuid}`);
+    assertObject(linkedRow, "linked row");
+    assertEqual(linkedRow.rowUuid, targetRowUuid, "row resource ID");
+    assertObject(linkedRow.cells, "row resource cells");
+    assertEqual(linkedRow.cells[columnKey], "Verified 100%", "row resource after the update");
+    const rowTemplate = "fusebase://dashboards/{dashboardId}/views/{viewId}/rows/{rowUuid}";
+    const suggestions = await client.complete({
+      ref: { type: "ref/resource", uri: rowTemplate }, argument: { name: "rowUuid", value: targetRowUuid.slice(0, 4) },
+      context: { arguments: { dashboardId, viewId } },
+    });
+    assert(suggestions.completion.values.includes(targetRowUuid), "row suggestions use the matching table and view");
+    ok("update_database_cell", "Updated cell value and opened the linked row");
 
     const batchPutRes = await callTool(client, "batch_put_database_data", {
       dashboardId,
@@ -1362,10 +1399,13 @@ async function runAllSuites(client: Client, targetWsId: string) {
   assertJson(navMenu, "get_navigation_menu");
   ok("get_navigation_menu", "Validated workspace navigation tree");
 
-  // Creating portals is never exercised: there is no delete_portal tool, so every run would leak
-  // an externally visible portal.
-  skip("stage_portal_page", "staging changes the owner's shared draft");
-  skip("create_portal", "no delete_portal tool to clean up a created portal; not exercised");
+  const privatePortalTools = ["publish_page_to_portal", "get_portal_pages", "list_portal_blocks", "get_portal_block"];
+  if (disposable) {
+    await verifyDisposableWorkspace(client);
+    ok("create_portal", "Verified the private portal, draft, copies, tags and attachments, then removed the temporary workspace");
+  } else {
+    skipAll(["create_portal", "stage_portal_page"], "Requires FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1 for safe cleanup.");
+  }
 
   const portalAvail = await callTool(client, "check_portal_availability");
   assertString(portalAvail, "check_portal_availability");
@@ -1378,10 +1418,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     "get_workspace_portal",
     "get_portal_theme",
     "get_portal_navigation_menu",
-    "get_portal_pages",
-    "list_portal_blocks",
-    "get_portal_block",
-    "publish_page_to_portal",
+    ...(disposable ? [] : privatePortalTools),
     "list_portal_clients",
     "create_portal_magic_link",
     "invite_portal_client",
@@ -1418,11 +1455,15 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
       const portalClients = await callTool(client, "list_portal_clients", { portalId });
       assertArray(portalClients, "list_portal_clients");
-      ok("list_portal_clients", `Queried portal client accounts (${portalClients.length} clients)`);
+      const directory = await linkedJsonResource(client, "list_portals", { workspaceId: targetWsId },
+        `fusebase://portals/${portalId}/clients`);
+      assertArray(directory, "linked portal clients");
+      assertEqual(directory.length, portalClients.length, "linked portal client count");
+      ok("list_portal_clients", `Verified portal directory and its MCP link (${portalClients.length} clients)`);
 
       if (process.env.FUSEBASE_TEST_PUBLISH_PORTAL !== "1") {
-        skipAll(["publish_page_to_portal", "get_portal_pages", "list_portal_blocks", "get_portal_block"],
-          "Needs a published QA page on the existing client portal. Opt in with FUSEBASE_TEST_PUBLISH_PORTAL=1.");
+        if (!disposable) skipAll(privatePortalTools,
+          "Set FUSEBASE_TEST_DISPOSABLE_WORKSPACE=1 for an isolated portal or FUSEBASE_TEST_PUBLISH_PORTAL=1 for an existing QA portal.");
       } else {
         const pubTestTitle = `Portal Publish Test ${Date.now()}`;
         const pubTestPage = await callTool(client, "create_page", {
@@ -1438,17 +1479,17 @@ async function runAllSuites(client: Client, targetWsId: string) {
             expectPage(client, targetWsId, pubTestPageId, pubTestTitle, ["Portal Publishing"]),
           );
           const pubRes = await callTool(client, "publish_page_to_portal", { workspaceId: targetWsId, pageId: pubTestPageId, publish: true });
-          assertIncludes(pubRes, "published to", "publish_page_to_portal response");
+          assertIncludes(pubRes, `Portal sharing for page ${pubTestPageId} set to enabled`, "publish_page_to_portal response");
           await verifyWrite("publish_page_to_portal", `page ${pubTestPageId} reads back with isPortalShare: true`, async () => {
             const meta = await callTool(client, "get_page", { workspaceId: targetWsId, pageId: pubTestPageId });
             assertObject(meta, "get_page (portal page)");
             assertEqual(meta.isPortalShare, true, "get_page.isPortalShare");
           });
-          ok("publish_page_to_portal", "Published page to client portal");
+          ok("publish_page_to_portal", "Verified the sharing flag on the QA page");
 
           const portalPages = await callTool(client, "get_portal_pages", { workspaceId: targetWsId, noteId: pubTestPageId });
           assertJson(portalPages, "get_portal_pages");
-          ok("get_portal_pages", "Verified published portal pages response");
+          ok("get_portal_pages", "Read the portal menu separately from the sharing flag");
 
           // Only inspect the published QA page. Never open unrelated portal blocks.
           const page = portalPages.find(p => p.noteId === pubTestPageId && typeof p.pageId === "string");
@@ -2116,6 +2157,13 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
     const whoamiRes = await callTool(client, "fusebase_gate_whoami", { target: "gate" });
     assertJson(whoamiRes, "fusebase_gate_whoami");
+    const grants = (whoamiRes.data ?? whoamiRes).auth?.permissions;
+    if (grants) {
+      assertEqual(health.markdownV3Permissions?.read, grants.includes("notes.markdown.read"), "Markdown read grant matches Gate");
+      assertEqual(health.markdownV3Permissions?.write, grants.includes("notes.markdown.write"), "Markdown write grant matches Gate");
+    } else {
+      assert(health.markdownV3Permissions === undefined, "absent Gate permission list must leave Markdown grants unknown");
+    }
     ok("fusebase_gate_whoami", "Verified token identity & tenant context");
 
     for (const target of ["gate", "dashboards"] as const) {
@@ -2134,8 +2182,8 @@ async function runAllSuites(client: Client, targetWsId: string) {
       const guidance = await callTool(client, "fusebase_discover_operations", { target, promptGroups: schema.requiredPrompts.groups });
       assertObject(guidance.guidance, `${target} required guidance`);
     }
-    const health = await callTool(client, "fusebase_direct_tool_call", { target: "gate", opId: "getHealth", args: {}, applyDefaults: false });
-    assertJson(health, "exact Gate health call");
+    const gateHealth = await callTool(client, "fusebase_direct_tool_call", { target: "gate", opId: "getHealth", args: {}, applyDefaults: false });
+    assertJson(gateHealth, "exact Gate health call");
     ok("fusebase_discover_operations", "Both gateway catalogs, schemas, guidance and strict argument dispatch verified");
 
     if (process.env.FUSEBASE_TEST_ISSUE_TOKEN !== "1") {

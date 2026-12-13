@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { publicErrorMessage } from "../../../src/error-redaction.js";
 
@@ -10,8 +11,15 @@ export interface FixtureEvent {
   at: string; marker?: string; fixtures?: OwnedFixture[]; ids?: Record<string, string>; error?: string;
 }
 const localRun = randomUUID();
+const scopedJournal = new AsyncLocalStorage<string>();
+
+/** Keep an opt-in disposable workspace separate from the sandbox's ownership ledger. */
+export function withFixtureJournal<T>(file: string, run: () => Promise<T>): Promise<T> {
+  return scopedJournal.run(resolve(file), run);
+}
+
 export function journalPath(): string {
-  return resolve(process.env.LIVE_FIXTURE_JOURNAL || `scratch/live-runs/${process.env.LIVE_RUN_ID || localRun}/fixtures.jsonl`);
+  return resolve(scopedJournal.getStore() || process.env.LIVE_FIXTURE_JOURNAL || `scratch/live-runs/${process.env.LIVE_RUN_ID || localRun}/fixtures.jsonl`);
 }
 export function readJournal(file = journalPath()): FixtureEvent[] {
   if (!existsSync(file)) return [];
@@ -22,7 +30,7 @@ export function recordFixtureEvent(event: FixtureEvent, file = journalPath()): v
   appendFileSync(file, JSON.stringify(event) + "\n", { mode: 0o600 });
 }
 const creators: Record<string, string> = {
-  move_page: "page", fusebase_swarm_init: "database", create_page: "page", create_interactive_app_page: "page", create_folder: "folder",
+  move_page: "page", copy_page: "page", fusebase_swarm_init: "database", create_page: "page", create_interactive_app_page: "page", create_folder: "folder",
   create_database: "database", duplicate_database: "database", create_task: "task",
   create_automation_folder: "automation folder", create_automation_flow: "automation flow", fusebase_token_create: "token",
 };

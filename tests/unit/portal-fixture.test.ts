@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runPortalFixture, cleanupPortalFixture, type PortalFixtureApi, type FixtureUser } from "../live/lib/portal-fixture.js";
+import { runPortalFixture, withDisposableWorkspace, cleanupPortalFixture, type PortalFixtureApi, type FixtureUser } from "../live/lib/portal-fixture.js";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function fixture(fail: "none" | "create" | "invite" | "link" = "none") {
@@ -10,12 +10,15 @@ function fixture(fail: "none" | "create" | "invite" | "link" = "none") {
   const state = { users: [] as FixtureUser[], workspaces: [] as Array<{id: string; title: string}>, portals: [] as Array<{id: string; workspaceId: string}>, links: 0 };
   const api: PortalFixtureApi = {
     users: async () => state.users,
+    pending: async () => false,
+    clients: async () => state.users.filter(u => u.role === "client").map(u => ({ userId: u.id, email: u.email })),
+    linkCount: async () => state.links,
     workspaces: async () => state.workspaces,
     workspace: async id => state.workspaces.find(w => w.id === id),
     portals: async () => state.portals,
     createWorkspace: async title => { state.workspaces.push({ id: "owned-ws", title }); if (fail === "create") throw new Error("lost response"); return "owned-ws"; },
     createPortal: async workspaceId => { state.portals.push({ id: "owned-portal", workspaceId }); },
-    invite: async (_portal, email) => { state.users.push({ id: 42, email, role: "client" }); state.links++; if (fail === "invite") throw new Error("lost invite response"); },
+    invite: async (_portal, email) => { state.users.push({ id: 42, email, role: "client" }); state.links++; if (fail === "invite") throw new Error("lost invite response"); return 42; },
     magicLink: async () => { state.links++; if (fail === "link") throw new Error("verification failure"); },
     revokeLinks: async () => { state.links = 0; },
     removeMember: async id => { state.users = state.users.filter(user => user.id !== id); },
@@ -31,6 +34,73 @@ it.each(["none", "create", "invite", "link"] as const)("cleans up after %s outco
   expect(state).toEqual({ users: [], workspaces: [], portals: [], links: 0 });
   expect(JSON.parse(readFileSync(file, "utf8")).complete).toBe(true);
 });
+it("removes the disposable workspace on test failure without accessing memberships or links", async () => {
+  const { api, state, file } = fixture();
+  const admin = (["users", "pending", "clients", "linkCount", "invite", "magicLink", "revokeLinks", "removeMember"] as const).map(key => vi.spyOn(api, key));
+  await expect(withDisposableWorkspace(api, "org", file, async (record, save) => {
+    record.portalCreateStarted = true;
+    save();
+    await api.createPortal(record.workspaceId, record.marker);
+    throw new Error("lost portal response");
+  })).rejects.toThrow("lost portal response");
+  for (const call of admin) expect(call).not.toHaveBeenCalled();
+  expect(state.portals).toEqual([]);
+  expect(state.workspaces).toEqual([]);
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  expect(saved.complete).toBe(true);
+  expect(saved.email).toBeUndefined();
+  await expect(withDisposableWorkspace(api, "org", file, vi.fn())).rejects.toThrow("overwrite");
+});
+
+it("refuses another portal or workspace even with the expected title", async () => {
+  const { api, state } = fixture();
+  const journal = { marker: "QA-marker", workspaceId: "owned", portalId: "original", orgId: "org", startedAt: new Date().toISOString() };
+  state.workspaces.push({ id: "owned", title: journal.marker });
+  state.portals.push({ id: "later", workspaceId: "owned" });
+  await expect(cleanupPortalFixture(api, journal, vi.fn())).rejects.toThrow("Unexpected portal");
+  expect(journal.portalId).toBe("original");
+  api.workspace = async () => ({ id: "someone-else", title: journal.marker });
+  await expect(cleanupPortalFixture(api, journal, vi.fn())).rejects.toThrow("disagree");
+  expect(state.workspaces).toHaveLength(1);
+  expect(state.portals).toHaveLength(1);
+});
+
+it("keeps ambiguous workspace creation outcomes for review", async () => {
+  const { api, state } = fixture();
+  const journal = { marker: "QA-marker", workspaceCreateStarted: true, orgId: "org", startedAt: new Date().toISOString() };
+  state.workspaces.push({ id: "a", title: journal.marker }, { id: "b", title: journal.marker });
+  await expect(cleanupPortalFixture(api, journal, vi.fn())).rejects.toThrow("Ambiguous");
+  expect(state.workspaces).toHaveLength(2);
+});
+
+it.each(["before", "during"] as const)("preserves invitations created %s setup", async timing => {
+  const { api, state, file } = fixture();
+  api.pending = async () => timing === "before" || state.portals.length > 0;
+  const invite = vi.spyOn(api, "invite");
+  const remove = vi.spyOn(api, "removeMember");
+  await expect(runPortalFixture(api, "qa@example.invalid", "org", file)).rejects.toThrow("pending invitation");
+  expect(invite).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(state.workspaces).toHaveLength(0);
+});
+
+it("does not count an invitation's initial link as an independently issued link", async () => {
+  const { api, state, file } = fixture();
+  api.magicLink = async () => {};
+  await expect(runPortalFixture(api, "qa@example.invalid", "org", file)).rejects.toThrow("issuance not verified");
+  expect(state).toEqual({ users: [], workspaces: [], portals: [], links: 0 });
+});
+
+it("requires the client to belong to the exact temporary portal before removal", async () => {
+  const { api, state, file } = fixture();
+  api.clients = async () => [];
+  const remove = vi.spyOn(api, "removeMember");
+  await expect(runPortalFixture(api, "qa@example.invalid", "org", file)).rejects.toThrow("Refusing removal");
+  expect(remove).not.toHaveBeenCalled();
+  expect(state.workspaces).toHaveLength(1);
+  expect(JSON.parse(readFileSync(file, "utf8")).complete).not.toBe(true);
+});
+
 it("refuses pre-existing membership without changing it", async () => {
   const { api, state, file } = fixture();
   state.users.push({ id: 1, email: "qa@example.invalid", role: "owner" });
@@ -73,6 +143,39 @@ it("keeps the workspace and portal recoverable if link revocation fails",async()
  await expect(runPortalFixture(api,"qa@example.invalid","org",file)).rejects.toThrow("revocation unavailable");
  expect(state.workspaces).toHaveLength(1);expect(state.portals).toHaveLength(1);
  expect(JSON.parse(readFileSync(file,"utf8")).complete).not.toBe(true);
+});
+
+it("retains the portal if an invited client gains manager access", async () => {
+  const { api, state, file } = fixture();
+  const clients = api.clients;
+  api.clients = async workspaceId => (await clients(workspaceId)).map(c => ({ ...c, isPortalManager: true }));
+  const revoke = vi.spyOn(api, "revokeLinks");
+  const remove = vi.spyOn(api, "removeMember");
+  await expect(runPortalFixture(api, "qa@example.invalid", "org", file)).rejects.toThrow("Unexpected client access");
+  expect(revoke).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(state.portals).toHaveLength(1);
+  expect(state.users).toHaveLength(1);
+});
+
+it("checks workspace identity again immediately before removal", async () => {
+  const { api, state } = fixture();
+  const journal = { marker: "QA-fixture", orgId: "org", startedAt: new Date().toISOString(), workspaceId: "owned" };
+  state.workspaces.push({ id: "owned", title: journal.marker });
+  const lookup = api.workspace;
+  let reads = 0;
+  api.workspace = async id => ++reads === 1 ? lookup(id) : { id, title: "Changed" };
+  const remove = vi.spyOn(api, "deleteWorkspace");
+  await expect(cleanupPortalFixture(api, journal, vi.fn())).rejects.toThrow("identity changed");
+  expect(remove).not.toHaveBeenCalled();
+  expect(state.workspaces).toHaveLength(1);
+});
+
+it("does not act on a completed recovery journal", async () => {
+  const { api } = fixture();
+  const list = vi.spyOn(api, "workspaces");
+  await cleanupPortalFixture(api, { marker: "QA-fixture", orgId: "org", startedAt: new Date().toISOString(), complete: true }, vi.fn());
+  expect(list).not.toHaveBeenCalled();
 });
 
 it("keeps a lost creation response unresolved until the workspace becomes visible", async () => {

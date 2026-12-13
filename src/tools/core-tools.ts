@@ -177,7 +177,7 @@ export function registerCoreTools(
 
   registerAnnotatedTool(server,
     "check_session_health",
-    "Check Gate, Dashboards and the web session independently without launching a browser. Reports each gateway's negotiated MCP version, configuration issues and cookie age when available.",
+    "Check Gate, Dashboards and the web session independently without launching a browser. Reports each gateway's negotiated MCP version, explicit Markdown v3 grants, configuration issues and cookie age when available.",
     {
       profile: z.string().optional().describe("Active profile by default"),
     },

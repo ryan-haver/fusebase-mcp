@@ -75,6 +75,7 @@ export interface DownloadOptions {
 }
 
 const gateFile = z.object({
+  orgId: z.string().optional(), workspaceId: z.string().optional(), fileId: z.string().optional(),
   fileName: z.string().min(1), size: z.number().int().nonnegative(),
   expiresAt: z.number().positive(), url: z.string().url(), mimeType: z.string().nullish(),
 });
@@ -88,6 +89,11 @@ export async function downloadWorkspaceFile(
   const parsed = gateFile.safeParse(gatePayload(response));
   if (!parsed.success) throw new Error("Gate did not return complete file metadata.");
   const { url, fileName, size, expiresAt } = parsed.data;
+  if ((parsed.data.orgId !== undefined && parsed.data.orgId !== orgId) ||
+      (parsed.data.workspaceId !== undefined && workspaceId !== "default" && parsed.data.workspaceId !== workspaceId) ||
+      (parsed.data.fileId !== undefined && parsed.data.fileId !== fileId)) {
+    throw new Error("Gate returned a different file or workspace. Refresh the file listing before proceeding.");
+  }
   const endpoint = new URL(url);
   if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || expiresAt * 1000 <= Date.now()) {
     throw new Error("The file link from Gate is invalid or expired. Check the file ID and request the file again.");

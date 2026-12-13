@@ -15,6 +15,21 @@ export function resourceText(res: ReadResourceResult, uri: string): string {
   return first.text as string;
 }
 
+/** Only dereference a URI we derived independently from a known QA identity. */
+export async function linkedJsonResource(
+  client: Client, tool: "search_tasks" | "list_dashboards" | "get_database_rows" | "list_portals",
+  args: Record<string, unknown>, uri: string,
+): Promise<unknown> {
+  const result = await client.callTool({ name: tool, arguments: { ...args, includeLinks: true } });
+  assert(!result.isError && Array.isArray(result.content) && result.content.some(part =>
+    part.type === "resource_link" && part.uri === uri && part.mimeType === "application/json"),
+  tool + " returned a link for the selected fixture");
+  const resource = await client.readResource({ uri });
+  assertEqual(resource.contents[0]?.uri, uri, tool + " resource URI");
+  assertEqual(resource.contents[0]?.mimeType, "application/json", tool + " resource type");
+  return JSON.parse(resourceText(resource, uri));
+}
+
 export async function verifyProtocol(client: Client, workspaceId: string) {
   let tierNotifications = 0;
   client.setNotificationHandler("notifications/tools/list_changed", () => { tierNotifications++; });
@@ -45,6 +60,17 @@ export async function verifyProtocol(client: Client, workspaceId: string) {
   const connText = resourceText(await client.readResource({ uri: "fusebase://work/connectors" }), "fusebase://work/connectors");
   const connData = JSON.parse(connText);
   assertArray(connData.featuredServices, "fusebase://work/connectors featuredServices", 1);
+
+  for (const item of resourcesRes.resources.filter(r => r.uri.startsWith("skill://") || r.uri.startsWith("ui://"))) {
+    const body = resourceText(await client.readResource({ uri: item.uri }), item.uri);
+    assert(body.trim().length > 0, `empty packaged resource ${item.uri}`);
+    if (item.uri.startsWith("ui://")) assertIncludes(body.toLowerCase(), "<html", "MCP App HTML");
+    else assertIncludes(body, "name:", "skill metadata");
+  }
+  const completion = await client.complete({
+    ref: { type: "ref/prompt", name: "summarize-page" }, argument: { name: "contentVersion", value: "mark" },
+  });
+  assertEqual(completion.completion.values[0], "markdown_v3", "page version completion");
 
   const templatesRes = await client.listResourceTemplates();
   const templates = templatesRes.resourceTemplates;
@@ -81,11 +107,20 @@ export async function verifyProtocol(client: Client, workspaceId: string) {
 
   const promptCalls: Array<[string, Record<string, string>]> = [
     ["create-sop", { title: "API Deployment SOP" }],
+    ["build-kanban-project", { projectName: "QA milestone" }],
+    ["design-automation-workflow", { goal: "Review a test milestone" }],
+    ["build-hosted-app", { appName: "QA milestone tracker" }],
+    ["build-event-bridge", { sourceService: "Calendar", targetEntity: "Tasks" }],
+    ["launch-client-portal", { portalName: "QA", clientCompany: "Example", workspaceId }],
+    ["workspace-activity-digest", { workspaceId }],
+    ["build-relational-database", { databaseTitle: "QA milestones", primaryEntity: "Project", relatedEntity: "Task" }],
+    ["import-knowledge-base", { sourceType: "Markdown Directory", targetWorkspaceId: workspaceId, structureSummary: "Two folders" }],
+    ["configure-ai-persona", { personaName: "QA reviewer", specialization: "Milestone reviews" }],
     ["orchestrate-multi-agent-swarm", { objective: "Deploy Vibe Coding Client Portal Widget" }],
     ["crm-seed-demo-data", { industry: "CyberSecurity", companyCount: "5", dealsPerCompany: "3" }],
     ["portal-embedded-app", { appName: "Customer Invoicing Portal" }],
     ["fullstack-app-architecture", { appName: "Realtime Analytics Dashboard" }],
-    ["token-waste-audit", { contextScope: "all" }],
+    ["token-waste-audit", { focusArea: "general" }],
   ];
   for (const [name, args] of promptCalls) {
     const prompt = await client.getPrompt({ name, arguments: args });

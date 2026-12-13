@@ -66,6 +66,7 @@ const searchSchema = z.object({
 });
 const impact = new Set([
   "trash_workspace_items", "fusebase_token_create", "fusebase_token_revoke", "invite_portal_client", "publish_page_to_portal",
+  "fusebase_cli_init", "create_portal", "create_isolated_store", "create_isolated_store_checkpoint",
   "fusebase_cli_deploy", "fusebase_cli_sidecar_add", "fusebase_cli_sidecar_remove", "fusebase_cli_app_update", "fusebase_cli_secret_create",
   "create_portal_magic_link", "trigger_automation_flow", "fusebase_work_trigger_n8n", "execute_isolated_sql", "fusebase_direct_tool_call",
 ]);
@@ -88,7 +89,7 @@ function needsReview(name: string, args: Record<string, unknown>, policy: Review
 const targets = [
   "workspaceId", "pageId", "folderId", "targetWorkspaceId", "databaseId", "dashboardId", "viewId", "columnKey",
   "taskId", "flowId", "portalId", "rowId", "rowUuid", "sourceRowUuid", "targetRowUuid", "relationId", "projectId",
-  "storeId", "stage", "revision", "opId", "tokenId", "environment", "target", "status", "type",
+  "storeId", "stage", "revision", "orgId", "accessMode", "domain", "opId", "tokenId", "environment", "target", "status", "type",
 ];
 
 function reviewMessage(name: string, args: Record<string, unknown>, profile?: string) {
@@ -106,8 +107,25 @@ function reviewMessage(name: string, args: Record<string, unknown>, profile?: st
     lines.push(`Updating ${updates.length} of ${args.rows.length} rows.`);
   }
   if (name === "fusebase_token_create" && Array.isArray(args.permissions)) lines.push(`Creates a token with ${args.permissions.length} permissions. Review the scopes and expiry.`);
-  if (name === "fusebase_cli_deploy") lines.push("This deploys the application to FuseBase hosting.");
-  if (name === "fusebase_cli_app_update") lines.push("This changes application access or permissions.");
+  if (name === "fusebase_cli_init") lines.push("This creates a hosted product and local files. The CLI has no product deletion command.");
+  if (name === "create_portal") lines.push("This creates a client portal. Check its public domain and initial access mode.");
+  if (name === "create_isolated_store" || name === "create_isolated_store_checkpoint") lines.push("This creates a persistent store or checkpoint. There is no matching delete tool.");
+  if (name === "fusebase_cli_deploy") {
+    lines.push(args.app ? "Deploy app " + safe(args.app) : "Deploy ALL apps in this product.");
+    lines.push(args.skipStoreProvision ? "Store provisioning disabled." : "The CLI can provision isolated stores.");
+  }
+  if (name === "fusebase_cli_app_update") {
+    lines.push("Hosted app " + safe(args.appIdOrPath));
+    if (typeof args.access === "string") {
+      if (!args.access.trim()) lines.push("This removes ALL app access grants.");
+      else {
+        lines.push("This replaces the entire app access list.");
+        if (args.access.split(",").some(entry => /^visitor(?:\s*:|$)/i.test(entry.trim()))) lines.push("This allows visitor access.");
+      }
+    }
+    if (args.permissions !== undefined) lines.push("This replaces resource permissions and may add Gate privileges.");
+    if (args.syncGatePermissions) lines.push("This can add Gate permissions inferred from the app code.");
+  }
   if (name === "attach_gate_file" && args.upload) lines.push("This creates a public file even if the page is private.");
   if (args.isPublic === true) lines.push("This requests a public database.");
   if (name === "publish_page_to_portal") lines.push(args.publish ? "This shares a page on the client portal." : "This removes the page from the client portal.");
