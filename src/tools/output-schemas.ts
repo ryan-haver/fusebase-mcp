@@ -90,7 +90,10 @@ const outputs = new Map<string, z.ZodObject>(Object.entries({
   create_folder: z.looseObject({ id: string, workspaceId: string }),
   update_page: z.looseObject({ pageId: string, success }),
   append_page_content: write,
-  update_page_content: write,
+  update_page_content: write.extend({
+    contentWritten: z.boolean(), confirmationRequired: z.literal(true).optional(), message: string.optional(),
+    preview: z.object({ action: z.literal("replace"), bytes: count, contentHash: hash, clearsContent: z.boolean() }).optional(),
+  }),
   delete_page: z.looseObject({ pageId: string, workspaceId: string, success }),
   move_page: z.looseObject({
     success, pageId: string, previousPageId: string, idChanged: z.boolean(), destinationWorkspaceId: string, destinationFolderId: string,

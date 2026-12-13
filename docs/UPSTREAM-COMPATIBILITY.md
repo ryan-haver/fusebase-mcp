@@ -2,7 +2,9 @@
 
 ## December 13, 2026 live check
 
-Gate listed 225 operations and Dashboards listed 28. The tested Gate identity lacked the two native Markdown grants. All five native Markdown operations checked by discovery were unavailable to this identity. Classic page reads, writes and attachments passed independently. See [live validation](LIVE-VALIDATION.md) for the limits of this run.
+Gate listed 225 operations and Dashboards listed 28. The standard Gate identity lacked the two native Markdown grants. A separate, short-lived identity restricted to those grants exposed all five native Markdown operations. Classic page reads, writes and attachments passed independently. See [live validation](LIVE-VALIDATION.md) for the limits of each run.
+
+Gate requires explicit confirmation for `updateWorkspaceMarkdownNoteContent`. Send `confirm: true` inside the operation's `args`, alongside `body`, only after the user approves the proposed replacement. The Notes API body contains `markdown` and `revision`. The bridge [previews the draft locally](CONTENT.md#native-markdown-v3) and never resends an unconfirmed write automatically.
 
 Gate's permission registry recognized all 225 listed IDs and the five additional Markdown IDs. It reported 29 distinct permissions and 11 public operations. Ten listed operations also reported `notes.markdown.write` even though that exact grant was absent. An operation can have another access path. Use the [permission lookup](TOKEN-ROUTES.md#look-up-gate-permissions) to plan scopes and check the actual identity and resource separately.
 

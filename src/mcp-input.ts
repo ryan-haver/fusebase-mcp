@@ -101,7 +101,13 @@ function reviewMessage(name: string, args: Record<string, unknown>, profile?: st
   if (Array.isArray(args.itemIds)) {
     lines.push(`${args.itemIds.length} items (${args.itemIds.slice(0, 5).map(safe).join(", ")}${args.itemIds.length > 5 ? ", …" : ""})`);
   }
-  if (name === "update_page_content" && args.replace) lines.push("This replaces the current page contents.");
+  if (name === "update_page_content" && args.replace) {
+    lines.push("This replaces the current page contents.");
+    if (args.contentVersion === "markdown_v3" && typeof args.markdown === "string") {
+      lines.push(args.markdown.trim() ? `Native Markdown, ${Buffer.byteLength(args.markdown)} bytes.` : "This clears the entire page.");
+      lines.push("Draft SHA-256 " + createHash("sha256").update(args.markdown).digest("hex"));
+    }
+  }
   if (name === "batch_put_database_data" && Array.isArray(args.rows)) {
     const updates = args.rows.filter(row => object(row) && !row.create_new_row);
     lines.push(`Updating ${updates.length} of ${args.rows.length} rows.`);

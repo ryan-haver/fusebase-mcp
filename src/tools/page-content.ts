@@ -1,6 +1,7 @@
 import { textWindow, type TextWindow } from "./text-window.js";
 import { z } from "zod";
 import type { FusebaseClient } from "../client.js";
+import { pageContentHash } from "../content-hash.js";
 import { isoSeconds } from "../gate-notes.js";
 import { htmlToMarkdown, jsonResult } from "./helpers.js";
 
@@ -30,16 +31,28 @@ export async function readContent(client: FusebaseClient, args: TextWindow & {
   return textWindow(rendered, args, { format, contentVersion, ...(note ? { revision: note.revision } : {}) });
 }
 
-export async function writeMarkdown(client: FusebaseClient, workspaceId: string, op: {
-  pageId: string; markdown?: string; blocks?: unknown[]; revision?: number; replace: boolean; allowEmpty?: boolean;
+export async function writeMarkdown(getClient: () => FusebaseClient | Promise<FusebaseClient>, workspaceId: string, op: {
+  pageId: string; markdown?: string; blocks?: unknown[]; revision?: number; replace: boolean; allowEmpty?: boolean; confirm?: boolean;
 }) {
   if (op.blocks !== undefined || op.markdown === undefined) throw new Error("Markdown v3 accepts only the markdown field. Omit blocks.");
   if (!op.markdown.trim() && !(op.replace && op.allowEmpty)) {
     throw new Error("Empty Markdown is only valid for an intentional replacement with allowEmpty=true.");
   }
   if (op.replace && op.revision === undefined) throw new Error("Replacing Markdown v3 requires the revision from get_page_content with contentVersion='markdown_v3'.");
+  if (op.replace && op.confirm !== true) {
+    return jsonResult({
+      id: op.pageId, workspaceId, contentVersion: "markdown_v3", revision: op.revision,
+      contentWritten: false, confirmationRequired: true,
+      preview: {
+        action: "replace", bytes: Buffer.byteLength(op.markdown), contentHash: pageContentHash(op.markdown),
+        clearsContent: !op.markdown.trim(),
+      },
+      message: "Local preview only. This replaces the entire page. Show the target, revision and proposed changes to the user. Only after explicit approval, repeat the same request with confirm: true.",
+    });
+  }
+  const client = await getClient();
   const note = await client.markdownNote(workspaceId, op.replace
-    ? { action: "replace", pageId: op.pageId, markdown: op.markdown, revision: op.revision! }
+    ? { action: "replace", pageId: op.pageId, markdown: op.markdown, revision: op.revision!, confirm: true }
     : { action: "append", pageId: op.pageId, markdown: op.markdown, revision: op.revision });
   return markdownReceipt(workspaceId, note);
 }

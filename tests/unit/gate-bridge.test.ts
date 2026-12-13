@@ -138,12 +138,16 @@ describe("current upstream discovery contracts", () => {
     const session = await startServer(client);
     try {
       const result = await session.callText("update_page_content", {
-        workspaceId: "ws", pageId: "p", contentVersion: "markdown_v3", markdown: "draft", revision: 1,
+        workspaceId: "ws", pageId: "p", contentVersion: "markdown_v3", markdown: "draft", revision: 1, confirm: true,
       });
       expect(result.isError).toBe(true);
       expect(result.text).toMatch(/revision conflict.*reconcile/i);
       expect(result.text).not.toMatch(/private-marker|currentRevision|permissions/);
       expect(gate.toolCallCount("tool_call")).toBe(1);
+      expect(gate.calls.find(call => call.params?.name === "tool_call")?.params?.arguments).toEqual({
+        opId: "updateWorkspaceMarkdownNoteContent",
+        args: { orgId: "org", workspaceId: "ws", noteId: "p", confirm: true, body: { markdown: "draft", revision: 1 } },
+      });
     } finally { await session.close(); }
   });
 

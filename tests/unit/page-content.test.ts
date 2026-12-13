@@ -4,6 +4,8 @@ import { FusebaseGateBridge } from "../../src/gate-bridge.js";
 import { validateBlocks } from "../../src/content-validation.js";
 import { prepareGateContent } from "../../src/gate-content.js";
 import { pageWindow } from "../../src/tools/text-window.js";
+import { pageContentHash } from "../../src/content-hash.js";
+import { isReadOperation } from "../../src/tool-effects.js";
 import { fakeClient, startServer } from "./helpers/server.js";
 
 let session: Awaited<ReturnType<typeof startServer>> | undefined;
@@ -44,10 +46,55 @@ describe("native Markdown with revision checks", () => {
     expect(info.structuredContent).toMatchObject({ revision: 2, format: "markdown" });
     expect(call).toHaveBeenCalledWith("getWorkspaceMarkdownNote", { orgId: "o", workspaceId: "ws", noteId: "p" }, "gate", { applyDefaults: false });
     for (const [tool, api] of [["update_page_content", "updateWorkspaceMarkdownNoteContent"], ["append_page_content", "appendWorkspaceMarkdownNoteContent"]]) {
-      const res = await server.callText(tool, { ...v3, revision: 1, markdown: "new" });
+      const confirmation = tool === "update_page_content" ? { confirm: true } : {};
+      const res = await server.callText(tool, { ...v3, revision: 1, markdown: "new", ...confirmation });
       expect(JSON.parse(res.text)).toMatchObject({ id: "p", revision: 2 });
-      expect(call).toHaveBeenLastCalledWith(api, { orgId: "o", workspaceId: "ws", noteId: "p", body: { markdown: "new", revision: 1 } }, "gate", { applyDefaults: false });
+      expect(call).toHaveBeenLastCalledWith(api, { orgId: "o", workspaceId: "ws", noteId: "p", ...confirmation, body: { markdown: "new", revision: 1 } }, "gate", { applyDefaults: false });
     }
+  });
+
+  it("previews the exact replacement locally without returning the private draft", async () => {
+    const buildClient = vi.fn(() => fakeClient());
+    session = await startServer(undefined, { buildClient, review: "writes" });
+    const name = "update_page_content";
+    const args = { ...v3, revision: 0, markdown: "New private draft 📄" };
+    for (const review of [{}, { confirm: false }]) {
+      const result = await session.mcp.callTool({ name, arguments: { ...args, ...review } });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        id: "p", workspaceId: "ws", contentVersion: "markdown_v3", revision: 0,
+        confirmationRequired: true, contentWritten: false,
+        preview: { action: "replace", bytes: Buffer.byteLength(args.markdown), clearsContent: false, contentHash: pageContentHash(args.markdown) },
+        message: expect.stringContaining("confirm"),
+      });
+      expect(JSON.stringify(result)).not.toContain(args.markdown);
+      expect(isReadOperation(name, { ...args, ...review })).toBe(true);
+    }
+    expect(isReadOperation(name, { ...args, confirm: true })).toBe(false);
+    expect(isReadOperation(name, { ...args, replace: false })).toBe(false);
+    expect((await session.callText(name, { ...args, confirm: true })).isError).toBe(true);
+    expect(buildClient).not.toHaveBeenCalled();
+  });
+
+  it("never silently changes the meaning of confirm on a classic edit or native append", async () => {
+    const { server, call } = await gate();
+    for (const args of [{ ...ids }, { ...v3, replace: false }]) {
+      for (const confirm of [false, true]) {
+        expect(await server.callText("update_page_content", { ...args, markdown: "text", confirm }))
+          .toMatchObject({ isError: true, text: expect.stringMatching(/confirm.*native/i) });
+      }
+    }
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("does not retry confirmation failures or mistake them for a permission failure", async () => {
+    const { server, call } = await gate();
+    call.mockRejectedValueOnce(new Error("CONFIRMATION_REQUIRED: Replace workspace markdown note content is irreversible. private-marker"));
+    const res = await server.callText("update_page_content", { ...v3, revision: 2, markdown: "new", confirm: true });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/confirmation/i);
+    expect(res.text).not.toMatch(/permissions|private-marker/);
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it("requires explicit consent to clear and never ignores a v2 revision or malformed v3 input", async () => {
@@ -57,7 +104,11 @@ describe("native Markdown with revision checks", () => {
       { ...ids, markdown: "write", revision: 2 }, { ...v3, markdown: "write", revision: -1 },
     ]) expect((await server.callText("update_page_content", args)).isError).toBe(true);
     expect(call).not.toHaveBeenCalled();
-    expect((await server.callText("update_page_content", { ...v3, revision: 1, markdown: "", allowEmpty: true })).isError).toBe(false);
+    const clear = { ...v3, revision: 1, markdown: "", allowEmpty: true };
+    expect(JSON.parse((await server.callText("update_page_content", clear)).text)).toMatchObject({
+      contentWritten: false, confirmationRequired: true, preview: { clearsContent: true },
+    });
+    expect((await server.callText("update_page_content", { ...clear, confirm: true })).isError).toBe(false);
     expect(call).toHaveBeenCalledTimes(1);
   });
 

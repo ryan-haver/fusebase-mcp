@@ -272,7 +272,7 @@ export type MarkdownOperation =
   | { action: "read"; pageId: string }
   | { action: "create"; title: string; parentId?: string; markdown?: string }
   | { action: "append"; pageId: string; markdown: string; revision?: number }
-  | { action: "replace"; pageId: string; markdown: string; revision: number };
+  | { action: "replace"; pageId: string; markdown: string; revision: number; confirm: true };
 
 const markdownOperations = {
   read: "getWorkspaceMarkdownNote",
@@ -292,6 +292,11 @@ export async function gateMarkdownNote(
     args.body = { title: op.title, parentId: op.parentId ?? "default", markdown: op.markdown ?? "" };
   } else {
     args.noteId = op.pageId;
+    if (op.action === "replace") {
+      if (op.confirm !== true) throw new Error("Explicit confirmation is required to replace native Markdown.");
+      // Gate reads confirm on the operation arguments, outside the Notes API body.
+      args.confirm = true;
+    }
     if (op.action !== "read") {
       args.body = { markdown: op.markdown, ...(op.revision !== undefined ? { revision: op.revision } : {}) };
     }
@@ -301,6 +306,9 @@ export async function gateMarkdownNote(
     result = await bridge.toolCall(operation, args, "gate", { applyDefaults: false });
   } catch (error) {
     const message = publicErrorMessage(error);
+    if (/\bCONFIRMATION_REQUIRED\b/i.test(message)) {
+      throw new Error("Gate requires confirmation. Review the target and the complete change before submitting a confirmed replacement.", { cause: error });
+    }
     if (/markdown_note_revision_conflict|\b409\b|revision conflict/i.test(message)) {
       throw new Error("Markdown revision conflict. Read the page again, reconcile the edits, then supply the new revision.", { cause: error });
     }

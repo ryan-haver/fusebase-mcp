@@ -768,7 +768,7 @@ export function registerCoreTools(
       const client = await getClient(profile);
       try {
         checkGateFormat(gateFormat, client.getCookie(), contentVersion, markdown);
-        if (contentVersion === "markdown_v3") return await writeMarkdown(client, workspaceId, { pageId, markdown, blocks, revision, replace: false });
+        if (contentVersion === "markdown_v3") return await writeMarkdown(() => client, workspaceId, { pageId, markdown, blocks, revision, replace: false });
         if (revision !== undefined) throw new Error("Revision checks require contentVersion='markdown_v3'.");
         if (markdown !== undefined && blocks !== undefined) throw new Error("Provide only one of markdown or blocks.");
         if (!markdown?.trim() && !blocks?.length) {
@@ -801,7 +801,7 @@ export function registerCoreTools(
 
   registerAnnotatedTool(server,
     "update_page_content",
-    "Replace a page, or append with replace=false. Classic replacement uses the session editor. Native Markdown v3 replacement requires the revision from get_page_content. Re-read and reconcile conflicts before retrying.",
+    "Replace a page, or append with replace=false. Classic replacement uses the session editor. For native Markdown v3 replacement, supply the revision from get_page_content to preview. Repeat with confirm=true only after explicit approval. Re-read and reconcile conflicts.",
     {
       workspaceId: z.string().trim().min(1).describe("Workspace ID"),
       pageId: z.string().trim().min(1).describe("Page (note) ID"),
@@ -821,6 +821,7 @@ export function registerCoreTools(
         .optional()
         .default(true)
         .describe("Replace existing content (default true), or set false to append"),
+      confirm: z.boolean().optional().describe("Native Markdown replacement only. Omit to preview. Set true only after explicit approval of this target, revision and complete draft."),
       allowEmpty: z
         .boolean()
         .optional()
@@ -829,15 +830,21 @@ export function registerCoreTools(
         .describe("For a classic replacement, compare the contentHash from get_page_content immediately before writing. Choose the same hashFormat as the read."),
       hashFormat: z.enum(["html", "markdown"]).optional().describe("Format used to read expectedContentHash. Defaults to html."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ workspaceId, pageId, markdown, blocks, replace, allowEmpty, contentVersion, revision, gateFormat, expectedContentHash, hashFormat, profile }) => {
-      const client = await getClient(profile);
+    }, async ({ workspaceId, pageId, markdown, blocks, replace, allowEmpty, confirm, contentVersion, revision, gateFormat, expectedContentHash, hashFormat, profile }) => {
       try {
-        checkGateFormat(gateFormat, client.getCookie(), contentVersion, markdown, replace);
+        if (confirm !== undefined && (contentVersion !== "markdown_v3" || !replace)) {
+          throw new Error("confirm is only supported for native Markdown replacement.");
+        }
         if (hashFormat && !expectedContentHash) throw new Error("hashFormat requires expectedContentHash.");
         if (expectedContentHash && (contentVersion !== "v2" || !replace)) {
           throw new Error("expectedContentHash is only supported for classic page replacement. Use revision for native Markdown v3.");
         }
-        if (contentVersion === "markdown_v3") return await writeMarkdown(client, workspaceId, { pageId, markdown, blocks, revision, replace, allowEmpty });
+        if (contentVersion === "markdown_v3") {
+          if (gateFormat !== undefined) throw new Error("gateFormat requires a classic page.");
+          return await writeMarkdown(() => getClient(profile), workspaceId, { pageId, markdown, blocks, revision, replace, allowEmpty, confirm });
+        }
+        const client = await getClient(profile);
+        checkGateFormat(gateFormat, client.getCookie(), contentVersion, markdown, replace);
         if (revision !== undefined) throw new Error("Revision checks require contentVersion='markdown_v3'.");
         if (markdown !== undefined && blocks !== undefined) throw new Error("Provide only one of markdown or blocks.");
         if (!client.getCookie()) {

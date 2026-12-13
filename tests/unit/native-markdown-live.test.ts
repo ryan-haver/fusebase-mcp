@@ -62,8 +62,9 @@ async function fixture(fault?: Fault) {
   };
   const client = fakeClient({
     gateBridge, listWebWorkspaces: async () => { if (fault === "web") throw new Error("offline"); return spaces; },
-    markdownNote: async (space: string, op: { action: string; title?: string; markdown?: string; revision?: number; pageId?: string }) => {
+    markdownNote: async (space: string, op: { action: string; title?: string; markdown?: string; revision?: number; pageId?: string; confirm?: boolean }) => {
       expect(space).toBe(workspaceId);
+      expect(op.confirm).toBe(op.action === "replace" ? true : undefined);
       if (op.action !== "create") expect(op.pageId).toBe("native");
       if (op.action !== "read") {
         history.push(op.action);

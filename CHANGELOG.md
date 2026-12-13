@@ -6,6 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Live verification
 
+- Preview native Markdown replacements locally before writing. Return the target, supplied revision, draft size and digest. Send Gate confirmation only after explicit approval and retain revision checks and MCP form review.
 - Open cached documentation from a pasted FuseBase guide URL, resource URI or path. Prefer exact guide slugs and titles, preserve encoded filenames in resource links and keep Unicode characters intact in excerpts.
 - Download the current FuseBase articles without duplicate headings and navigation. Preserve comparison tables, code samples, public media and caption links. Verify the local download with `npm run test:guides` using both protocol generations.
 - Keep the configured gateway on identity failure and report which connection to check. Retry a disconnected discovery or confirmed read once within the original deadline. Do not replay writes on network errors.

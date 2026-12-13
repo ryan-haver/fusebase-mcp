@@ -86,10 +86,27 @@ export async function verifyNativeMarkdown(mcp: Client, { api, orgId, client }: 
         assert(current.startsWith(initial) && current.slice(initial.length).trim() === append, "native append preserved the draft");
       });
 
+      // The opt-in stage authorizes only these two synthetic drafts on the page we just verified.
+      const preview = async (markdown: string, revision: number) => {
+        const args = { ...page, revision, replace: true, markdown };
+        const result = await mcp.callTool({ name: "update_page_content", arguments: args });
+        const plan = result.structuredContent;
+        assertObject(plan, "structured native replacement preview");
+        assert(!result.isError && plan.confirmationRequired === true && plan.contentWritten === false &&
+          plan.id === page.pageId && plan.workspaceId === workspaceId && plan.revision === revision &&
+          plan.contentVersion === version, "replacement preview identifies only the owned page and revision");
+        const proposed = z.object({
+          action: z.literal("replace"), contentHash: z.literal(pageContentHash(markdown)),
+          bytes: z.literal(Buffer.byteLength(markdown)), clearsContent: z.literal(false),
+        });
+        assert(proposed.safeParse(plan.preview).success, "replacement preview matches the authorized draft");
+        return args;
+      };
       // Catch only the expected conflict. A timeout or an unrelated denial stays uncertain.
+      const stale = await preview("Stale " + marker, created.revision);
       const before = readJournal().length;
       try {
-        await callTool(mcp, "update_page_content", { ...page, revision: created.revision, replace: true, markdown: "Stale " + marker });
+        await callTool(mcp, "update_page_content", { ...stale, confirm: true });
         throw new Error("Gate accepted a stale Markdown replacement");
       } catch (error) {
         if (!(error instanceof ToolError && error.tool === "update_page_content" && /Markdown revision conflict\b/.test(error.detail))) throw error;
@@ -104,9 +121,9 @@ export async function verifyNativeMarkdown(mcp: Client, { api, orgId, client }: 
       recordFixtureEvent({ ...start, event: "reconciled", at: new Date().toISOString() });
 
       const final = "# " + marker + "\n\nReconciled draft";
-      const replaced = receipt.parse(await callTool(mcp, "update_page_content", {
-        ...page, revision: appended.revision, replace: true, markdown: final,
-      }));
+      const approved = await preview(final, appended.revision);
+      assert(await read(appended.revision) === current, "preview left the native draft unchanged");
+      const replaced = receipt.parse(await callTool(mcp, "update_page_content", { ...approved, confirm: true }));
       advance(replaced, appended.revision);
       await verifyWrite("update_page_content", "only the replacement remains at the new revision", async () => {
         assert((await read(replaced.revision)).trim() === final, "native replacement matches");

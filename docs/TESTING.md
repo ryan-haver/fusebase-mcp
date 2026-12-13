@@ -277,8 +277,11 @@ Before creating a workspace, the stage checks the organization, both `notes.mark
 and `notes.markdown.write`, and the four required operations in the Gate catalog.
 Missing access fails the selected stage before setup. After each edit it verifies
 the tool's content hash and compares the text and revision with the native resource.
-It sends an old revision once, requires a conflict and re-reads the unchanged page
-before replacing it at the current revision.
+The opt-in covers two replacements on the new synthetic page. It verifies the local
+preview against each exact draft, target and revision before sending `confirm: true`.
+The first uses the original revision and a stale marker. Gate must reject it, and
+a fresh read must match the appended draft. The second uses the current revision
+and a reconciled draft. The suite checks the new revision and the complete text.
 
 Enable `FUSEBASE_TEST_MARKDOWN_ATTACHMENT=1` to require `addWorkspaceMarkdownNoteAttachment`
 as well. The test copies a private stored file reference into the native page, then

@@ -113,7 +113,7 @@ The editor compares the hash against synchronized content before writing. Anothe
 
 Use `contentVersion: "markdown_v3"` consistently on `create_page`, `get_page_content`, `append_page_content` and `update_page_content` for a native Markdown note. This requires the corresponding Gate operations on your account. See [availability](TOKEN-ROUTES.md#gate). Never assume the version from the presence of Markdown text alone.
 
-Read using `get_page_content` with `contentVersion: "markdown_v3"`. The default format is Markdown. Copy the returned `revision` into `update_page_content`, replacing the sample value.
+Read using `get_page_content` with `contentVersion: "markdown_v3"`. The default format is Markdown. To preview a full replacement, copy the returned `revision` into `update_page_content`, replacing the sample value.
 
 ```json
 {
@@ -125,7 +125,11 @@ Read using `get_page_content` with `contentVersion: "markdown_v3"`. The default 
 }
 ```
 
-Replacements require a revision. Include it on append when the edit depends on the current text. After a conflict re-read and merge. V3 accepts Markdown only. The server never silently converts a failed v3 write into a classic edit.
+The preview is local. It returns the target, supplied revision, UTF-8 byte count, SHA-256 of the proposed Markdown and whether the page would be cleared. It does not check current access or contact Gate. Expect `confirmationRequired: true` and `contentWritten: false`.
+
+Show the user the target and proposed changes. After explicit approval, repeat the exact request with `"confirm": true`. A client may also prompt for review under the [server policy](MCP-V2.md). Check `contentWritten: true` and verify the new revision with a fresh read. Clearing a page also requires `allowEmpty: true`.
+
+After a conflict, read again, merge the changes and preview the revised draft for approval. Never replay a write after an ambiguous timeout without checking the page. For an append, omit `confirm` and include the revision when the edit depends on the current text. V3 accepts Markdown only. The server never silently converts a failed v3 write into a classic edit.
 
 ## Files and attachments
 

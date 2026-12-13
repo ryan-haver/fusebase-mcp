@@ -141,6 +141,7 @@ const DIRECT_READS = new Map([
   ["getIsolatedStoreSqlMigrationStatus", "gate"],
 ]);
 export function isReadOperation(name: string, args: Record<string, unknown> = {}): boolean {
+  if (name === "update_page_content") return args.contentVersion === "markdown_v3" && args.replace !== false && args.confirm !== true;
   if (name === "download_attachment") return !args.saveToDisk && !args.outputPath;
   if (name === "fusebase_direct_tool_call") {
     const gateway = typeof args.opId === "string" && DIRECT_READS.get(args.opId);

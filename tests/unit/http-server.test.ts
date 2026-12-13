@@ -252,18 +252,31 @@ it("reserves capacity across concurrent initialization requests", async () => {
   await Promise.all(replies.map(r => r.text()));
 });
 it("keeps an active call alive beyond the idle timeout and closes its session on shutdown", async () => {
-  handle = await startHttpServer({host:"127.0.0.1",port:0,allowedHosts:["127.0.0.1"],allowedOrigins:[],maxSessions:1,sessionIdleTimeoutMs:30}, () => {
-    const server = new McpServer({name:"active",version:"1"});
-    server.registerTool("slow", {}, async () => {
-      await new Promise(resolve => setTimeout(resolve, 100));
-      return {content:[{type:"text",text:"completed"}]};
-    });
-    return server;
-  }, {version:"1"});
-  const client = new Client({name:"test",version:"1"});
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${handle.port}/mcp`)));
-  expect((await client.callTool({name:"slow",arguments:{}})).isError).not.toBe(true);
-  await handle.close();
-  await expect(client.listTools()).rejects.toThrow();
-  await client.close();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = new Client({ name: "test", version: "1" }, { versionNegotiation: { mode: "legacy" } });
+  try {
+    handle = await startHttpServer({
+      host: "127.0.0.1", port: 0, allowedHosts: ["127.0.0.1"], allowedOrigins: [], maxSessions: 1, sessionIdleTimeoutMs: 30,
+    }, () => {
+      const server = new McpServer({ name: "active", version: "1" });
+      server.registerTool("slow", {}, async () => {
+        // Never expire a slow handshake. Cross the idle threshold only while the tool is active.
+        clock.mockReturnValue(now + 100);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return { content: [{ type: "text", text: "completed" }] };
+      });
+      return server;
+    }, { version: "1" });
+    const base = `http://127.0.0.1:${handle.port}`;
+    await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp")));
+    expect((await client.callTool({ name: "slow", arguments: {} })).content).toMatchObject([{ text: "completed" }]);
+    expect((await client.listTools()).tools.map(t => t.name)).toEqual(["slow"]);
+    expect(await (await fetch(base + "/metrics")).text()).toContain("fusebase_mcp_sessions_expired_total 0");
+    await handle.close();
+    await expect(client.listTools()).rejects.toThrow();
+  } finally {
+    clock.mockRestore();
+    await client.close();
+  }
 });

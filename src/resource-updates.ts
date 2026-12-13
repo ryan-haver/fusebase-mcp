@@ -115,7 +115,7 @@ export function trackWrite(server: McpServer, name: string, args: Record<string,
   if (args.profile && args.profile !== (profile ?? "default")) return;
   return (result: CallToolResult) => {
     const data = object(result.structuredContent) ? result.structuredContent : {};
-    if (result.isError || data.success === false || profile !== state.profile()) return;
+    if (result.isError || data.success === false || data.confirmationRequired === true || profile !== state.profile()) return;
     for (const uri of affected(name, args, data)) {
       try { state.publish(uri); } catch { /* A disconnected listener cannot roll back an upstream write. */ }
     }

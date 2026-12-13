@@ -58,9 +58,11 @@ When working with page content:
    ```
    Use `maxLength` with `nextOffset` and `contentHash` when a document is large. See [examples](docs/CONTENT.md).
 2. **Append content non-destructively**:
-   Use `append_page_content` with GitHub-style markdown. GitHub callouts (`> [!NOTE]`, `> [!WARNING]`, `> [!TIP]`) become native colored hint blocks in the web editor. Gate-only classic append sends plain text.
+   Use `append_page_content` with GitHub-style markdown. GitHub callouts (`> [!NOTE]`, `> [!WARNING]`, `> [!TIP]`) become native colored hint blocks in the web editor. Gate-only classic append renders Markdown as escaped HTML by default. Use `gateFormat: "text"` for the literal source.
+   For native pages, read with `contentVersion: "markdown_v3"` and keep the returned revision. Preview a replacement with that revision and the complete draft. Show the proposed changes and target to the user. Repeat with `confirm: true` only after approval. Check `contentWritten` and verify the resulting page. See [native Markdown](docs/CONTENT.md#native-markdown-v3).
 3. **Attachments**:
    `download_attachment` returns images as native MCP image objects and streams files to disk without bloating conversational context.
+4. **Local guides**. Use `search_guides` with a phrase, official article URL, resource URI or `section/slug`. Add `includeLinks: true` for resource links. A help article can describe capabilities outside the current account's grants. Check discovery before acting.
 
 ---
 

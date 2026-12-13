@@ -81,6 +81,8 @@ High-impact actions include deletes, moving items to trash, replacing page conte
 
 A [multi-round request](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) can return `resultType: "input_required"` with an elicitation form. Show the original arguments to the reviewer. Return the original request and exact `requestState` with the answer in `inputResponses`. Let the [SDK handle the round trip](https://ts.sdk.modelcontextprotocol.io/v2/servers/input-required.html) when possible. Do not synthesize consent. The confirmation checkbox must be true. A decline, cancellation, changed request or invalid state prevents dispatch.
 
+For [native Markdown replacements](CONTENT.md#native-markdown-v3), omit `confirm` to obtain a local preview. It sends no write and emits no resource change. Show the draft and target to the user. After approval, resubmit with `confirm: true` and the same revision. The review form for that write identifies the target, revision, size and draft digest without copying the page text. Server review and Gate confirmation are independent. A client without form support still needs explicit approval before setting `confirm`.
+
 The server keeps a random nonce and digest of the normalized action with its profile and request scope. Tokens are signed, single-use and expire in five minutes. Up to 2,048 pending forms share a process. They occupy no active tool slot while a person decides. Restarting discards pending state. Keep consecutive rounds on the same process. A queued or approved action may still fail, so check its final result.
 
 ## Long reads and change notifications

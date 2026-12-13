@@ -152,6 +152,29 @@ describe("revision-aware discovery", () => {
 });
 
 describe("resource notifications", () => {
+  it("publishes only the confirmed native revision and never the preview", async () => {
+    const markdownNote = vi.fn().mockResolvedValue({ globalId: "p", revision: 2 });
+    const session = await startServer(fakeClient({ markdownNote }));
+    const { mcp } = session;
+    try {
+      const uri = page + "-v3";
+      const received: string[] = [];
+      mcp.setNotificationHandler("notifications/resources/updated", n => { received.push(n.params.uri); });
+      const subscription = modern ? await mcp.listen({ resourceSubscriptions: [uri] }) : undefined;
+      if (!modern) await mcp.subscribeResource({ uri });
+      const args = { ...append, contentVersion: "markdown_v3", revision: 1 };
+      const preview = await session.callText("update_page_content", args);
+      expect(JSON.parse(preview.text)).toMatchObject({ confirmationRequired: true, contentWritten: false });
+      expect(markdownNote).not.toHaveBeenCalled();
+      expect(received).toEqual([]);
+      const write = await session.callText("update_page_content", { ...args, confirm: true });
+      expect(JSON.parse(write.text)).toMatchObject({ revision: 2, contentWritten: true });
+      await vi.waitFor(() => expect(received).toEqual([uri]));
+      if (subscription) await subscription.close();
+      else await mcp.unsubscribeResource({ uri });
+    } finally { await session.close(); }
+  });
+
   it("honors exact subscriptions and unsubscribe, skipping failures, other profiles and no-op tiers", async () => {
     const session = await startServer(fakeClient({
       appendPageContent: vi.fn().mockResolvedValueOnce({ success: false, error: "not saved" }).mockResolvedValue({ success: true }),

@@ -28,6 +28,7 @@ response text only. It excludes wire framing and structured results.
 | Account checks | 16 assertions passed. Read, changed and restored the sidebar preference. Refreshed sign-in and verified the saved session from a new server process. The cleanup stage passed. |
 | Published preview [b496964](https://github.com/ryan-haver/fusebase-mcp/commit/b4969643f41f3237f9a2d0159dca1f506597dfa8) | All 12 stages and the leftover sweep passed. The run recorded 1,139 unit tests, 2,283 live assertions, 179 unique tool calls by name, 25 skipped checks and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49154291092) passed all 11 jobs. |
 | Published preview [901d7a7](https://github.com/ryan-haver/fusebase-mcp/commit/901d7a71fe52b921826dd122f63409e65f581033) | All 12 stages and the leftover sweep passed. The expanded run recorded 1,179 unit tests, 2,290 live assertions, 179 unique tool names called, 25 skips and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49169949588) passed all 11 jobs. The deployed dashboard matched this run. |
+| Guide update [783cb74](https://github.com/ryan-haver/fusebase-mcp/commit/783cb74b9bba329c46c10801c51b4815f28a4867) | All 12 stages passed, including the cleanup sweep. The run recorded 1,192 unit tests, 2,294 live assertions, 179 unique tool names called, 25 skips and 21 tools only skipped. Both journals closed with 150 completed mutations in total. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49178288564) passed all 11 jobs. |
 | Focused checks | Separate tests covered server features, file reuse, portal invitation, token lifecycle, a store checkpoint and a hosted app. The connected FuseBase integration also verified a disabled flow and creation and removal of an empty folder. Both existing flows retained their project, version, status and folder assignment. |
 
 The recorded runs above cover 181 distinct names. Focused checks add 14,
@@ -64,14 +65,16 @@ These results are separate from the live tool counts.
   In-memory tests for both protocol generations checked the five adapters, write review,
   upstream failures and the rejection of same-size files with a different digest.
   These checks are excluded from the live count.
-- The test identity lacked `notes.markdown.read` and `notes.markdown.write`. All five native
-  Markdown operations were absent from its catalog. Gate returned HTTP 400 on a request
-  limited to those two permissions. The cause was unconfirmed. Token listings before and
-  after the request matched. Classic editing passed. Local HTTPS tests exercised native
-  reads, edits and stale-revision rejection across four client and gateway combinations.
-  Live native edits remain unverified. Check `check_session_health` before choosing the native format.
-  The [focused Markdown stage](TESTING.md#native-markdown) can verify the full edit cycle
-  and optional private attachment reuse on an account with the required access.
+- The standard Gate identity lacked `notes.markdown.read` and `notes.markdown.write`.
+  Gate rejected an attempt to request just those two permissions with HTTP 400.
+  A separate owner-issued temporary key with exactly those grants exposed all five native
+  operations. A focused check on 783cb74 verified creation, reads, revision and hash
+  metadata, resource content and an append. Gate rejected the replacement with
+  `CONFIRMATION_REQUIRED` before checking the stale revision. This check failed.
+  The key was revoked, the workspace was removed and both listings returned to their
+  initial state. The [focused Markdown stage](TESTING.md#native-markdown) now verifies a
+  local preview before submitting each authorized replacement. Isolated HTTPS checks
+  verified conflict handling, replacement and private file reuse in JSON and SSE modes.
 - The CLI self-update used its dry run. Sidecars and secret declarations used local
   configuration. No real secret values were provisioned. The first hosted build failed
   after the old five-minute client timeout. The replacement build used the backend port

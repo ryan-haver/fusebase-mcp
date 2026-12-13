@@ -7,6 +7,7 @@ import { createFusebaseServer } from "../../src/server.js";
 import { policyFromEnvironment } from "../../src/settings.js";
 import { FusebaseCliManager } from "../../src/cli-manager.js";
 import { ToolRuntime } from "../../src/tool-runtime.js";
+import { pageContentHash } from "../../src/content-hash.js";
 import { fakeClient, startServer } from "./helpers/server.js";
 import { modernHttp } from "./helpers/modern-http.js";
 
@@ -16,6 +17,39 @@ const capabilities = { elicitation: { form: {} } };
 const accepted = { action: "accept", content: { confirmed: true } } as const;
 
 describe.each(["auto", "legacy"] as const)("input on %s clients", mode => {
+  it("reviews only confirmed native replacements and keeps draft text out of forms", async () => {
+    const markdownNote = vi.fn().mockResolvedValue({ globalId: "p", revision: 3 });
+    const provider = vi.fn(() => fakeClient({ markdownNote }));
+    const { server } = createFusebaseServer({ buildClient: provider, review: "destructive" });
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    const connection = serveStdio(() => server, { transport: taskTransport(remote, server) });
+    const client = new Client({ name: "forms", version: "1" }, { versionNegotiation: { mode }, capabilities });
+    const messages: string[] = [];
+    const name = "update_page_content";
+    const args = { ...target, contentVersion: "markdown_v3", revision: 2, markdown: "private draft 📄" };
+    client.setRequestHandler("elicitation/create", (request): ElicitResult => {
+      messages.push(request.params.message);
+      return messages.length === 1 ? { action: "decline" } : accepted;
+    });
+    try {
+      await client.connect(local);
+      await client.listTools();
+      expect((await client.callTool({ name, arguments: args })).structuredContent).toMatchObject({ contentWritten: false });
+      expect(messages).toHaveLength(0);
+      const request = { name, arguments: { ...args, confirm: true } };
+      expect((await client.callTool(request)).isError).toBe(true);
+      expect(provider).not.toHaveBeenCalled();
+      expect((await client.callTool(request)).structuredContent).toMatchObject({ contentWritten: true, revision: 3 });
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).toContain(pageContentHash(args.markdown));
+      expect(messages[0]).toContain("revision = 2");
+      expect(messages[0]).not.toContain(args.markdown);
+      expect(markdownNote).toHaveBeenCalledExactlyOnceWith("ws", {
+        action: "replace", pageId: "p", revision: 2, markdown: args.markdown, confirm: true,
+      });
+    } finally { await client.close(); await connection.close(); }
+  });
+
   it("waits outside the work budget, validates acceptance, and calls a write only once", async () => {
     const audit = vi.fn();
     const runtime = new ToolRuntime(1, audit);
