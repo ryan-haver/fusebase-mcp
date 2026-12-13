@@ -251,17 +251,19 @@ installation with a separate writable data directory.
 
 ### Status dashboard and release checks
 
-After installing the root and dashboard dependencies, run the dashboard's lint/build, then
-`npm run test:dashboard` from the repository root. The browser suite covers current, uncommitted,
-stale, incomplete, missing and failed evidence, an offline-only selection, stale cleanup, mobile
-width and the actual production bundle. It uses synthetic local evidence; it does not send email
-or change account data. Screenshots stay under ignored `scratch/dashboard-browser/`.
+Follow the [dashboard guide](DASHBOARD.md) to install, build, test or publish the visitor app.
+The local Chromium suite exercises synthetic current, uncommitted, stale, missing, partial,
+failed and offline-only runs, failed or stale cleanup and a run with no assertion counts.
+Separate checks use the production bundle for navigation, catalog filters, downloads, keyboard
+controls, accessibility, desktop and phone layouts, light and dark mode, and embedding.
+It makes no account requests. Screenshots go under `FUSEBASE_TEST_ARTIFACT_DIR/dashboard-browser/`
+or ignored `scratch/dashboard-browser/`.
 
 The pre-push hook runs offline and standard live checks in one runner invocation, preserving one
 complete source identity rather than overwriting offline results with a second live-only record.
 Deployment requires that exact clean, pushed source and passing offline stages. It builds and
 checks the dashboard locally, opens Chromium before publishing, then verifies both the exact
-release manifest and the rendered source hash. A 200 response from an old or broken bundle fails.
+release manifest and the rendered commit, source hash, test run and direct tool link. A 200 response from an old or broken bundle fails.
 The cloud-health label stays unverified because release identity does not measure backend health.
 
 

@@ -32,7 +32,7 @@ async function main() {
   console.log(`Creating a dashboard page in "${workspace.title}" (${workspace.workspaceId})`);
   const receipt = await createAppPage(client, {
     workspaceId: workspace.workspaceId,
-    title: "FuseBase MCP — Live Platform Status",
+    title: "FuseBase MCP — Project dashboard",
     appUrl: "https://fusebase-mcp.thefusebase.app/",
     description: "Engineering metrics, test results and the tool catalog for the FuseBase MCP server.",
   });

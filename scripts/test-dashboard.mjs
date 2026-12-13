@@ -1,3 +1,6 @@
+/* global document, window */
+// Exercise synthetic evidence only on loopback. Smoke-test the unmodified built
+// bundle independently, including direct routes, downloads, embeddings and a11y.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -8,58 +11,242 @@ import { chromium } from 'playwright';
 const spa = resolve('apps/client-portal-dashboard/apps/status-dashboard');
 const requireSpa = createRequire(pathToFileURL(resolve(spa, 'package.json')));
 const { createServer, preview } = await import(pathToFileURL(requireSpa.resolve('vite')).href);
-const baseData = JSON.parse(readFileSync(resolve(spa, 'src/data/project-status.json'), 'utf8'));
-const browser = await chromium.launch({headless: true});
-const dev = await createServer({ root: spa, server: { host: '127.0.0.1', port: 0 } });
-const captures = resolve('scratch/dashboard-browser'); mkdirSync(captures, { recursive: true });
-let checks = 0;
-try {
-  await dev.listen();
-  const address = dev.httpServer.address();
-  const url = `http://127.0.0.1:${address.port}`;
-  const scenarios = [
-    ['current', 'Selected checks passed'], ['working-tree', 'Uncommitted validation'],
-    ['stale', 'Stale validation evidence'], ['incomplete', 'Validation incomplete'],
-    ['missing', 'No validation evidence'], ['failed', 'Recorded run failed'],
-    ['offline-only', 'Selected checks passed'], ['stale-cleanup', 'Stale validation evidence'],
-  ];
-  for (const [scenario, label] of scenarios) {
-    const data = JSON.parse(JSON.stringify(baseData));
-    const state = scenario === 'failed' || scenario === 'offline-only' ? 'current' : scenario === 'stale-cleanup' ? 'stale' : scenario;
-    data.evidence = {...data.evidence, status: state, complete: state !== 'incomplete', runId: 'browser-fixture', selectedStages: ['Unit tests'], source: {...data.evidence.source, dirty: state === 'working-tree'}};
-    data.testSuites = scenario === 'missing' ? [] : [{id:1,name:'Unit tests',kind:'offline',toolsCount:0,assertionsPassed:2,assertionsTotal:2,status:scenario === 'failed'?'failed':'passed',evidenceStatus:state,description:'Synthetic browser evidence fixture'}];
-    if (scenario === 'incomplete') data.testSuites.push({id:2,name:'Missing stage',kind:'unknown',toolsCount:0,assertionsPassed:null,assertionsTotal:null,status:'not-run',evidenceStatus:state,description:'Selected stage has no recorded result.'});
-    if (scenario === 'stale-cleanup') data.testSuites.push({id:2,name:'Leftover sweep',kind:'live',toolsCount:0,assertionsPassed:null,assertionsTotal:null,status:'passed',evidenceStatus:'stale',description:'Historical cleanup must not verify current resources.'});
-    data.summary = {...data.summary, totalSuites:data.testSuites.length,totalAssertions:state === 'current'?2:0,passedAssertions:state === 'current'?2:0,passRatePercent:state === 'current'?100:null};
-    const page = await browser.newPage({viewport:{width:1280,height:900}});
-    const errors=[]; page.on('pageerror',error=>errors.push(error.message));
-    await page.route('**/src/data/project-status.json*',route=>route.fulfill({contentType:'text/javascript',body:`export default ${JSON.stringify(data)};`}));
-    await page.goto(url); await page.getByTestId('validation-status').waitFor();
-    assert((await page.getByTestId('validation-status').innerText()).includes(label), scenario);
-    assert.equal(await page.getByTestId('cloud-status').innerText(),'Cloud health: UNVERIFIED');
-    assert.equal(await page.getByTestId('assertion-rate').innerText(),state === 'current'?'100%':'N/A');
-    assert.equal(await page.getByTestId('overview-assertion-rate').innerText(),state === 'current'?'100%':'N/A');
-    if (state !== 'current') assert((await page.getByTestId('overview-assertion-rate').getAttribute('class')).includes('evidence-warning'));
-    if (scenario === 'stale-cleanup' || scenario === 'offline-only') assert((await page.locator('body').innerText()).includes('Cleanup not verified'));
-    await page.getByRole('button',{name:/Validation Suites/}).click();
-    if (scenario === 'incomplete') assert((await page.locator('body').innerText()).includes('Not run'));
-    if (scenario === 'failed') assert.equal(await page.locator('.suite-badges .evidence-danger').count(),1);
-    await page.screenshot({path:resolve(captures,`${scenario}.png`),fullPage:true});
-    await page.setViewportSize({width:390,height:844});
-    assert(await page.evaluate(() => { /* global document, window */ return document.documentElement.scrollWidth <= window.innerWidth; }),`${scenario}: horizontal overflow`);
-    assert.deepEqual(errors,[],scenario); checks++; await page.close();
-  }
-  await dev.close();
-  const server = await preview({root:spa,preview:{host:'127.0.0.1',port:0}});
+const data = JSON.parse(readFileSync(resolve(spa, 'src/data/project-status.json'), 'utf8'));
+const captures = resolve(process.env.FUSEBASE_TEST_ARTIFACT_DIR || 'scratch', 'dashboard-browser');
+mkdirSync(captures, { recursive: true });
+const errors = [];
+const browser = await chromium.launch({ headless: true });
+const host = '127.0.0.1';
+const settings = { host, port: 0 };
+const origin = server => 'http://' + host + ':' + server.httpServer.address().port;
+let count = 0;
+
+async function open(width = 1280, colorScheme = 'light') {
+  const page = await browser.newPage({ viewport: { width, height: 880 }, colorScheme });
+  page.on('pageerror', err => errors.push(err.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 160)); });
+  page.setDefaultTimeout(8000);
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.hostname === host || ['data:', 'blob:'].includes(url.protocol)) return route.continue();
+    errors.push('Third-party request to ' + url.origin);
+    return route.abort();
+  });
+  return page;
+}
+
+async function responsive(page, description) {
+  await page.evaluate(() => document.fonts.ready);
+  const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+  assert(widths[0] <= widths[1], description + ' horizontally overflows ' + widths.join(' > '));
+}
+
+async function accessible(page, description) {
+  await page.addScriptTag({ path: requireSpa.resolve('axe-core/axe.min.js') });
+  const failures = await page.evaluate(async () => {
+    const result = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'] } });
+    return result.violations.map(v => ({ id: v.id, target: v.nodes[0].target, details: v.nodes[0].failureSummary }));
+  });
+  assert.deepEqual(failures, [], description + ' accessibility');
+}
+
+const button = (page, name) => page.getByRole('button', { name });
+const heading = (page, name) => page.getByRole('heading', { name, exact: true });
+const contains = async (page, text) => page.waitForFunction(value => document.body.innerText.includes(value), text);
+const capture = (page, name) => page.screenshot({ path: resolve(captures, name + '.png') });
+
+async function download(page, label) {
+  const pending = page.waitForEvent('download');
+  await button(page, label).click();
+  const file = await pending;
+  return JSON.parse(readFileSync(await file.path(), 'utf8'));
+}
+
+async function evidenceScenarios() {
+  const dev = await createServer({ root: spa, server: settings });
   try {
-    const page = await browser.newPage(); const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    const response=await page.goto(`http://127.0.0.1:${server.httpServer.address().port}`);
-    assert(response.ok());await page.getByRole('heading',{name:'FuseBase MCP',exact:true}).waitFor();
-    assert.equal(await page.getByTestId('dashboard').getAttribute('data-source-hash'),baseData.evidence.source.sourceHash);
-    await page.getByRole('button',{name:/Tools Directory/}).click();
-    await page.getByPlaceholder(/Search/).fill('get_page_content');
-    assert((await page.locator('body').innerText()).includes('get_page_content'));
-    assert.deepEqual(errors,[]);checks++;await page.close();
-  } finally { await new Promise(resolveClose=>server.httpServer.close(resolveClose)); }
-  console.log(`Dashboard browser checks: ${checks}/${checks} passed (evidence states, failed/incomplete stages, stale cleanup, mobile width, production bundle).`);
-} finally { await dev.close(); await browser.close(); }
+    await dev.listen();
+    const scenarios = [
+      ['current', 'Checks passed'], ['working-tree', 'Local changes'], ['stale', 'Earlier build'],
+      ['incomplete', 'Run incomplete'], ['missing', 'No results'], ['failed', 'Checks failed'],
+      ['offline-only', 'Checks passed'], ['stale-cleanup', 'Earlier build'], ['failed-sweep', 'Checks failed'],
+      ['no-assertions', 'Checks passed'],
+    ];
+    for (const [id, label] of scenarios) {
+      const state = ['failed', 'failed-sweep', 'offline-only', 'no-assertions'].includes(id) ? 'current' : id === 'stale-cleanup' ? 'stale' : id;
+      const stage = {
+        name: 'Unit tests', status: id === 'failed' ? 'failed' : 'passed', kind: 'offline', duration: 1.3, passed: id === 'failed' ? 1 : 2,
+        total: 2, skipped: 1, gaps: 0, called: [], excluded: [], tools: null, finishedAt: data.updated,
+      };
+      const sweep = {
+        ...stage, kind: 'live', name: 'Leftover sweep', status: id === 'failed-sweep' ? 'failed' : 'passed',
+        total: null, passed: null, called: ['get_page'], excluded: ['refresh_auth'], tools: 1,
+      };
+      const checks = id === 'missing' ? [] : id === 'offline-only' ? [stage] : id === 'no-assertions' ? [sweep] : [stage, sweep];
+      if (id === 'incomplete') checks[1].status = 'not-run';
+      const evidence = {
+        ...data.evidence, status: state, checks, runId: 'browser-fixture', finishedAt: data.updated,
+        startedAt: data.updated, source: { ...data.evidence.source, dirty: state === 'working-tree' },
+      };
+      const page = await open();
+      await page.route('**/src/data/project-status.json*', route => route.fulfill({
+        contentType: 'text/javascript', body: 'export default ' + JSON.stringify({ ...data, evidence }) + ';',
+      }));
+      await page.goto(origin(dev));
+      assert.equal(await page.getByTestId('validation-status').innerText(), label, id);
+      assert.match(await page.getByTestId('cloud-status').innerText(), /Cloud health unverified/);
+      const rate = state !== 'current' || id === 'no-assertions' ? '—' : id === 'failed' ? '50%' : '100%';
+      assert.equal(await page.getByTestId('assertion-rate').innerText(), rate, id);
+      await contains(page, state === 'current' && !['offline-only', 'failed-sweep'].includes(id) ? 'Sandbox cleanup passed' : 'Cleanup not verified');
+      await page.getByRole('link', { name: 'View results' }).click();
+      await page.getByRole('heading', { name: 'Validation', level: 1 }).waitFor();
+      assert.equal(await page.getByTestId('assertion-rate').innerText(), rate, id);
+      if (id.startsWith('failed')) assert.equal(await page.locator('.stage .badge.danger').count(), 1);
+      if (id === 'incomplete') await contains(page, 'Not run');
+      if (id === 'offline-only') await contains(page, 'Offline only');
+      if (id === 'current') {
+        await button(page, /Sandbox 1/).click();
+        assert.equal(await page.locator('.stage').count(), 1);
+        await page.locator('.stage > summary').click();
+        await contains(page, 'refresh_auth');
+        assert.deepEqual((await download(page, 'Export results')).checks, checks);
+        await page.getByRole('link', { name: '1 called' }).click();
+        await heading(page, '1 of ' + data.tools.length + ' tools').waitFor();
+      }
+      await page.setViewportSize({ width: 375, height: 812 });
+      await responsive(page, id);
+      await capture(page, 'fixture-' + id);
+      await page.close();
+      count++;
+    }
+  } finally { await dev.close(); }
+}
+
+async function production(url) {
+  const page = await open();
+  const response = await page.goto(url);
+  assert(response.ok());
+  await heading(page, 'Project overview').waitFor();
+  const app = page.getByTestId('dashboard');
+  assert.equal(await app.getAttribute('data-source-hash'), data.evidence.source.sourceHash);
+  assert.equal(await app.getAttribute('data-run-id'), data.evidence.runId);
+  assert.equal(await app.getAttribute('data-commit'), data.evidence.source.commit);
+  assert.equal(await page.getByTestId('validation-status').innerText() === 'Checks passed',
+    data.evidence.status === 'current' && data.evidence.checks.every(c => c.status === 'passed'));
+  if (process.env.FUSEBASE_DASHBOARD_RELEASE) {
+    const manifest = JSON.parse(process.env.FUSEBASE_DASHBOARD_RELEASE);
+    assert.equal(manifest.updated, data.updated);
+    assert.equal(manifest.evidenceRunId, data.evidence.runId);
+    const published = await (await page.request.get(new URL('/release.json', url).href)).json();
+    for (const key of ['commit', 'sourceHash', 'buildId', 'evidenceRunId']) assert.equal(published[key], manifest[key]);
+    assert.equal(await page.getByTestId('validation-status').innerText(), 'Checks passed');
+  }
+  await contains(page, 'v' + data.version);
+  await contains(page, data.protocol.modernProtocol);
+  await contains(page, 'SDK ' + data.protocol.sdk.server);
+  await button(page, /Show all .*categories/).click();
+  assert.equal(await page.locator('.bar-row').count(), new Set(data.tools.map(t => t.category)).size);
+  await page.getByRole('link', { name: /Databases and views/ }).click();
+  const total = data.tools.length;
+  const results = n => heading(page, n + ' of ' + total + ' tools').waitFor();
+  await results(data.tools.filter(t => t.category === 'Databases and views').length);
+  await button(page, 'Clear filters').click();
+  await results(total);
+  await button(page, 'Next').click();
+  await contains(page, 'Page 2 of');
+  await button(page, 'Previous').click();
+  await page.getByRole('combobox', { name: 'All profiles' }).selectOption('starter');
+  await results(data.profiles.starter.length);
+  await page.getByRole('combobox', { name: 'All tiers' }).selectOption('core');
+  await page.getByRole('combobox', { name: 'All connections' }).selectOption('gate');
+  const expected = data.tools.filter(t => data.profiles.starter.includes(t.name) && t.tier === 'core' && t.connections.includes('gate'));
+  await results(expected.length);
+  const exported = await download(page, 'Export JSON');
+  assert.deepEqual(exported.map(t => t.name).sort(), expected.map(t => t.name).sort());
+  await page.reload();
+  await results(expected.length);
+  await page.getByRole('searchbox').fill('no_such_registered_tool');
+  await heading(page, 'No matching tools').waitFor();
+  await button(page, 'Reset search').click();
+  await page.getByRole('searchbox').fill('get_page_content');
+  const row = button(page, /^get_page_content/).first();
+  await row.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.waitFor();
+  await contains(page, 'Required output fields');
+  assert.equal(new URL(page.url()).searchParams.get('tool'), 'get_page_content');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.textContent.includes('get_page_content'));
+  await page.keyboard.press('Control+k');
+  await page.getByRole('textbox', { name: 'Search project' }).waitFor();
+  await page.keyboard.type('list_dashboards');
+  await page.keyboard.press('Enter');
+  await dialog.getByText('list_dashboards', { exact: true }).waitFor();
+  await page.reload();
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await button(page, 'Use dark theme').click();
+  await page.reload();
+  await button(page, 'Use light theme').waitFor();
+  await page.getByRole('link', { name: 'Quick setup', exact: true }).first().click();
+  await button(page, 'Codex').click();
+  await contains(page, '--client-config codex');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await button(page, 'Copy client command').click();
+  assert.equal(await page.evaluate(() => window.navigator.clipboard.readText()), 'node dist/index.js --client-config codex');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button(page, 'Open menu').click();
+  await dialog.getByRole('link', { name: 'Release history' }).click();
+  await heading(page, 'Release history').waitFor();
+  await page.getByRole('link', { name: 'Filter catalog' }).click();
+  await results(data.tools.filter(t => !data.history.baseline.includes(t.name)).length);
+  await page.close();
+  count++;
+}
+
+async function layouts(url) {
+  const routes = ['', 'tools', 'validation', 'capabilities', 'setup', 'releases', 'tools?tool=get_page_content',
+    ...['prompts', 'resources', 'templates', 'skills', 'apps'].map(k => 'capabilities?view=' + k)];
+  for (const [width, theme] of [[1410, 'light'], [375, 'dark']]) {
+    const page = await open(width, theme);
+    for (const [i, route] of routes.entries()) {
+      await page.goto(new URL(route, url).href);
+      await page.getByTestId('dashboard').waitFor();
+      if (route.includes('tool=')) await page.getByRole('dialog').waitFor();
+      if (route.includes('view=')) assert(await page.locator('.resources section').count() > 0);
+      await responsive(page, theme + ': ' + route);
+      await accessible(page, theme + ': ' + route);
+      if (i < 7) await capture(page, theme + '-' + i);
+      count++;
+    }
+    await page.close();
+  }
+  const embedded = await open();
+  await embedded.setContent('<iframe width="850" height="730" src="' + url + '"></iframe>');
+  const frame = embedded.frameLocator('iframe');
+  await frame.getByTestId('dashboard').waitFor();
+  assert.equal(await frame.getByRole('button', { name: /Use .* theme/ }).count(), 0);
+  for (const dark of [true, false]) {
+    const actual = await frame.locator('html').evaluate((element, dark) => {
+      element.classList.toggle('dark', dark);
+      element.style.setProperty('--background', dark ? '#324054' : '#f0faf7');
+      return element.ownerDocument.defaultView.getComputedStyle(element.ownerDocument.body).backgroundColor;
+    }, dark);
+    assert.equal(actual, dark ? 'rgb(50, 64, 84)' : 'rgb(240, 250, 247)');
+  }
+  await embedded.close();
+  count++;
+}
+
+try {
+  await evidenceScenarios();
+  const server = await preview({ root: spa, preview: settings });
+  try {
+    await production(origin(server));
+    await layouts(origin(server));
+  } finally { await new Promise(done => server.httpServer.close(done)); }
+  assert.deepEqual(errors, []);
+  console.log('Dashboard browser checks: ' + count + '/' + count + ' passed. Evidence, downloads, navigation, a11y, themes, embeds and production bundle.');
+} finally { await browser.close(); }

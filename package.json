@@ -61,6 +61,7 @@
     "test:parity": "tsx tests/live/token-parity.ts",
     "test:all": "tsx scripts/test-all.ts",
     "scrape:guides": "npm run guides:fetch --",
+    "dashboard:data": "tsx scripts/generate-status-data.ts",
     "deploy:status": "tsx scripts/deploy-status-dashboard.ts",
     "deploy:page": "tsx scripts/deploy-workspace-page.ts",
     "docker:build": "docker build -t fusebase-mcp:latest .",

@@ -19,6 +19,10 @@ const eligible = new Set([
   ...coreReads, "get_database_rows", "export_csv", "list_all_databases",
   "list_dashboards", "list_database_row_ids", "get_database_schema", "fusebase_discover_operations",
 ]);
+export function supportsBackgroundRead(name: string): boolean {
+  return eligible.has(name);
+}
+
 // Extensions are installed in the SDK constructor, before the tool registry is available.
 // All eligible tools are read-only and support both local and remote execution.
 export function effectiveTaskDelay(policy: ToolPolicy & { allTools?: boolean; taskAfterMs?: number }) {
@@ -239,7 +243,7 @@ export function taskExtension(scope: TaskScope, delay: number): ServerExtension 
       extension.use("tools/call", (request, ctx, next) => {
         const name = request.params?.name;
         const args = request.params?.arguments;
-        if (typeof name !== "string" || !eligible.has(name) || !supportsTasks(ctx) || !scope.enabled(name) ||
+        if (typeof name !== "string" || !supportsBackgroundRead(name) || !supportsTasks(ctx) || !scope.enabled(name) ||
             ctx.mcpReq.requestState() !== undefined || ctx.mcpReq.inputResponses || ctx.mcpReq.droppedInputResponseKeys ||
             (name === "search_pages" && (!object(args) || !args.query)) ||
             (object(args) && args.profile && args.profile !== (scope.profile() ?? "default"))) {

@@ -48,5 +48,6 @@ _archive/
 # Downloaded FuseBase guides (npm run guides:fetch) and other caches
 .cache/
 
-# Generated deployment identity; never contains credentials.
+# Per-build dashboard snapshots and deployment identity
+apps/client-portal-dashboard/apps/status-dashboard/src/data/project-status.json
 apps/client-portal-dashboard/apps/status-dashboard/public/release.json

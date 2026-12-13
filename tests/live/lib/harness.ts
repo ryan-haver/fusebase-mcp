@@ -561,6 +561,10 @@ export function runSuite(title: string, main: () => Promise<void>): void {
       for (const s of stats.skipped) console.log(`   ⏭️  ${s.what}: ${s.reason}`);
       for (const g of stats.knownGaps) console.log(`   🚧 ${g}`);
       for (const g of stats.knownGapsFixed) console.log(`   🎉 now passing, remove marker: ${g}`);
+      // Only identifiers go into the public snapshot. Skip reasons and tool arguments stay local.
+      const names = (items: string[]) => [...new Set(items.filter(name => /^[a-z][a-z0-9_]*$/.test(name)))].sort().join(",");
+      console.log("MCP_CALLED=" + names([...stats.executedTools]));
+      console.log("MCP_SKIPPED=" + names(stats.skipped.map(item => item.what)));
       process.exit(0);
     })
     .catch((err) => {

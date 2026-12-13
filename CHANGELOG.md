@@ -4,6 +4,11 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ## Unreleased (3.0.0-beta.2)
 
+### Project dashboard
+
+- Rebuilt the [FuseBase MCP dashboard](https://fusebase-mcp.thefusebase.app/) around the server's own discovery responses and the recorded validation run. Compare tools with the last tagged catalog, inspect inputs and outputs, filter by client and connection, and follow links to the tested source.
+- Added a read-only option for ActivePieces during live tests. The dashboard reports skipped checks separately and distinguishes calls from successful assertions.
+
 ### MCP v2
 
 - Moved the server and both upstream clients from SDK 1.32.2 to the split SDK 2.x packages. The server negotiates `2026-07-28` and supports earlier clients. See [MCP v2 features](docs/MCP-V2.md).

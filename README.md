@@ -1,7 +1,7 @@
 # FuseBase MCP
 
 [![CI](https://github.com/ryan-haver/fusebase-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ryan-haver/fusebase-mcp/actions/workflows/ci.yml)
-[Tool reference](docs/TOOLS.md) · [MCP v2 features](docs/MCP-V2.md) · [Connections](docs/TOKEN-ROUTES.md) · [Content examples](docs/CONTENT.md) · [Operations](docs/OPERATIONS.md) · [Changes](CHANGELOG.md)
+[Project dashboard](https://fusebase-mcp.thefusebase.app/) · [Tool reference](docs/TOOLS.md) · [MCP v2 features](docs/MCP-V2.md) · [Connections](docs/TOKEN-ROUTES.md) · [Content examples](docs/CONTENT.md) · [Operations](docs/OPERATIONS.md) · [Changes](CHANGELOG.md)
 
 Connect an MCP client to FuseBase pages, tasks, files, databases, portals and automations. This unofficial server combines FuseBase's hosted MCP services, collaborative web editor and local tools. Run it as a local subprocess or serve a team over Streamable HTTP.
 
@@ -129,6 +129,6 @@ The offline suite builds, type-checks, lints, verifies the generated inventory a
 
 - [Contributing](https://github.com/ryan-haver/fusebase-mcp/blob/master/CONTRIBUTING.md) and [security reporting](SECURITY.md)
 - [Upstream contract review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/UPSTREAM-COMPATIBILITY.md) and [previous live validation](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md)
-- [November review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/REVIEW-2026-11-03.md) and [published status snapshot](https://fusebase-mcp.thefusebase.app/). The snapshot may lag this checkout.
+- [November review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/REVIEW-2026-11-03.md) and [dashboard guide](docs/DASHBOARD.md). The [published results](https://fusebase-mcp.thefusebase.app/validation) cover the revision shown there.
 
 Licensed under the [MIT License](LICENSE).
