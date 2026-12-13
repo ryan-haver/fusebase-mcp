@@ -51,6 +51,7 @@ import { createHash } from "node:crypto";
 import type { FusebaseTask } from "../../src/types.js";
 import type { ListedFolder } from "./lib/tool-results.js";
 import { verifyFolderFile } from "./lib/folder-file.js";
+import { verifyOperationCatalog } from "./lib/operation-catalog.js";
 import { resourceText, linkedJsonResource } from "./lib/protocol-contract.js";
 import { disposableWorkspaceEnabled, verifyDisposableWorkspace } from "./lib/disposable-workspace.js";
 import { validateCliDeclarations } from "./lib/cli-fixture.js";
@@ -2167,13 +2168,7 @@ async function runAllSuites(client: Client, targetWsId: string, disposable: bool
     ok("fusebase_gate_whoami", "Verified token identity & tenant context");
 
     for (const target of ["gate", "dashboards"] as const) {
-      const catalog = await callTool(client, "fusebase_discover_operations", { target, limit: 1 });
-      assertArray(catalog.operations, `${target} discovery operations`, 1);
-      assertNumber(catalog.total, "catalog total");
-      assert(catalog.total > 0, `${target} operation catalog is nonempty`);
-      assertObject(catalog.operations[0], "first operation");
-      const opId = catalog.operations[0].name;
-      assertString(opId, "operation name");
+      const opId = await verifyOperationCatalog(client, target);
       const schema = await callTool(client, "fusebase_discover_operations", { target, opId, schemaMode: "both" });
       assertObject(schema.inputSchema, `${target} input schema`);
       assertObject(schema.outputSchema, `${target} output schema`);

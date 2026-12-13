@@ -146,6 +146,7 @@ export const extendedOutputs = {
   fusebase_discover_operations: z.looseObject({
     target: z.enum(["gate", "dashboards"]), mode: z.enum(["list", "operation", "guidance"]),
     total: count.optional(), offset: count.optional(), nextOffset: count.nullish(), operations: records.optional(),
+    catalogHash: text.optional(),
     operation: z.unknown().optional(), guidance: z.unknown().optional(),
   }),
 

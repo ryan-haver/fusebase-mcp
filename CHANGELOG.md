@@ -6,6 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Live verification
 
+- Add compact gateway discovery, a catalog hash for pagination, and review checks for the selected gateway. Keep Gate health requests free of automatically injected organization fields.
 - Guard editor reads and writes against older Yjs replicas, including delete-only revisions. Confirm edits using a separate server read and stop on uncertain outcomes.
 - Report explicit Gate Markdown grants in `check_session_health`, validate file identity and integrity, and omit portal provisioning fields from metadata.
 - Target a single app and environment in hosted deployments, control store provisioning and wait time, send progress, and filter runtime logs by time and container. Access reviews warn before clearing all grants or allowing visitors.

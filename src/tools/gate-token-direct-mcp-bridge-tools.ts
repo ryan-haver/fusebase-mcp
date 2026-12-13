@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { portalMetadata } from "./portals.js";
 import { registerAnnotatedTool } from "./registry.js";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -285,16 +286,21 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       schemaMode: z.enum(["input", "output", "both", "summary", "full"]).default("input").describe("Schema detail for opId; input is compact, both includes output, full can be large"),
       promptGroups: z.array(z.string().min(1)).min(1).max(20).optional().describe("Fetch domain guidance for these requiredPrompts groups, e.g. ['authz','notes']; may accompany opId"),
       query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive words in operation names and descriptions"),
+      compact: z.boolean().optional().describe("List names, schema versions and danger flags without descriptions"),
+      expectedCatalogHash: z.string().regex(/^[a-fA-F0-9]{64}$/).optional().describe("Pass the first page's catalogHash on later pages of the same search to detect changes"),
       limit: z.number().int().min(1).max(200).default(30).describe("Maximum operation summaries returned per page"),
       offset: z.number().int().min(0).default(0).describe("Offset into filtered operation summaries"),
       target: z.enum(["gate", "dashboards"]).optional().describe("Upstream gateway; defaults to Gate if configured, otherwise Dashboards"),
       profile: z.string().optional().describe("Named authentication profile"),
     },
-    async ({ opId, schemaMode, promptGroups, query, limit, offset, target, profile }) => {
+    async ({ opId, schemaMode, promptGroups, query, compact, expectedCatalogHash, limit, offset, target, profile }) => {
       try {
-        if (query && (opId || promptGroups)) throw new Error("Use query for operation search or supply opId and promptGroups for details.");
+        if ((query || compact || expectedCatalogHash) && (opId || promptGroups)) {
+          throw new Error("Use query, compact and expectedCatalogHash only for lists, or supply opId and promptGroups for details.");
+        }
         const bridge = (await getClient(profile)).gateBridge;
         if (!bridge) throw new Error("Operation discovery requires a Gate or Dashboards MCP token.");
+        const gateway = target ?? (bridge.hasGate ? "gate" : "dashboards");
         let result: unknown;
         if (opId) result = await bridge.toolsDescribe(opId, target, schemaMode);
         else if (promptGroups) result = undefined;
@@ -304,19 +310,28 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
             const text = `${tool.name} ${tool.title ?? ""} ${tool.description ?? ""}`.toLowerCase();
             return terms.every(term => text.includes(term));
           });
-          const page = all.slice(offset, offset + limit);
-          result = { total: all.length, offset, nextOffset: offset + limit < all.length ? offset + limit : null,
-            operations: page.map(({ name, title, description, schemaVersion, dangerous }) => ({
-              name, title, description: description && description.length > 320 ? description.slice(0, 319) + "…" : description,
-              schemaVersion, dangerous,
-            })) };
+          // Preserve gateway order. A reorder changes the meaning of the next offset.
+          const records = all.map(({ name, title, description, schemaVersion, dangerous }) =>
+            [name, title, description, schemaVersion, dangerous]);
+          const catalogHash = createHash("sha256").update(JSON.stringify([gateway, terms, records])).digest("hex");
+          if (expectedCatalogHash && expectedCatalogHash.toLowerCase() !== catalogHash) {
+            throw new Error("Operation catalog or search changed. Restart from offset 0 without expectedCatalogHash.");
+          }
+          result = {
+            total: all.length, offset, nextOffset: offset + limit < all.length ? offset + limit : null, catalogHash,
+            operations: all.slice(offset, offset + limit).map(({ name, title, description, schemaVersion, dangerous }) => {
+              const item = { name, schemaVersion, dangerous };
+              const short = description && description.length > 320 ? description.slice(0, 319) + "\u2026" : description;
+              return compact ? item : { ...item, title, description: short };
+            }),
+          };
         }
         if (promptGroups) result = { operation: result, guidance: await bridge.promptsSearch(promptGroups, target) };
         const response = jsonResponse(result);
         return {
           ...response,
           structuredContent: {
-            ...response.structuredContent, target: target ?? (bridge.hasGate ? "gate" : "dashboards"),
+            ...response.structuredContent, target: gateway,
             mode: opId ? "operation" : promptGroups ? "guidance" : "list",
           },
         };
@@ -328,7 +343,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
     "fusebase_direct_tool_call",
     "Execute an official Gate or Dashboards operation. Discover its schema with fusebase_discover_operations first; set applyDefaults=false to send exactly the supplied arguments for strict or newly added operations.",
     {
-      opId: z.string().describe("Operation identifier (e.g. 'listIsolatedStores', 'listTokens', 'sendOrgEmail', 'listPortals')"),
+      opId: z.string().trim().min(1).max(256).describe("Operation identifier (e.g. 'listIsolatedStores', 'listTokens', 'sendOrgEmail', 'listPortals')"),
       args: z.record(z.string(), z.unknown()).optional().describe("Operation argument payload object"),
       applyDefaults: z.boolean().optional().describe("Inject legacy org/workspace defaults (default true); false preserves the exact discovered argument contract"),
       target: z.enum(["gate", "dashboards"]).optional().describe("Gateway to call. Defaults to Gate if configured, otherwise Dashboards."),

@@ -13,6 +13,12 @@ clients. The tests also used legacy clients. Upstream negotiation and grants are
 The local catalog has 36 core tools and 164 additional tools. Permissions and transport
 policy can reduce the catalog.
 
+For an offline size comparison, the server replayed those operation lists with pages of
+100. The default text responses totaled 90,364 UTF-8 bytes for Gate and 10,951 for
+Dashboards. Compact discovery used 19,758 and 2,488 bytes respectively. Both protocol
+modes preserved all names, reported schema versions and danger flags. This compares
+response text only. It excludes wire framing and structured results.
+
 ### Evidence by run
 
 | Scope | Outcome |

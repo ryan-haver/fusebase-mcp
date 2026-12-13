@@ -4,6 +4,8 @@
 
 Gate listed 225 operations and Dashboards listed 28. The tested Gate identity lacked the two native Markdown grants. All five native Markdown operations checked by discovery were unavailable to this identity. Classic page reads, writes and attachments passed independently. See [live validation](LIVE-VALIDATION.md) for the limits of this run.
 
+Two discovery passes agreed on all 253 operation names, schema versions and danger flags. The six operations on the direct-read list were also checked by schema. Gate uses `listIsolatedStoreRevisions` for checkpoints and `getIsolatedStoreSqlMigrationStatus` for migration history. Gate health accepts an empty argument object. Use [compact discovery](TOKEN-ROUTES.md#inspect-the-current-api) to compare later catalogs. The live data suite checks pagination, unique names and unexpected danger flags for known reads. Catalog visibility depends on the configured grants.
+
 ## December 12, 2026 contract review
 
 Reviewed public documentation, published type declarations and the operation catalog and prompts visible to one account. This review used read-only discovery. It made no upstream test writes. The [connection guide](TOKEN-ROUTES.md) describes how the [local tool catalog](TOOLS.md) maps to these interfaces.

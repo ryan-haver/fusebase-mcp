@@ -190,8 +190,15 @@ export class FusebaseGateBridge {
 
   async toolsList(target?: Gateway): Promise<UpstreamToolSummary[]> {
     const { tools } = await this.readObject("tools_list", {}, target);
-    if (!Array.isArray(tools) || tools.some(tool => !isRecord(tool) || typeof tool.name !== "string" || !tool.name)) {
-      throw new Error("Upstream FuseBase [tools_list] returned no valid tools array.");
+    if (!Array.isArray(tools)) throw new Error("Upstream FuseBase [tools_list] returned no valid tools array.");
+    const names = new Set<string>();
+    for (const tool of tools) {
+      if (!isRecord(tool) || typeof tool.name !== "string" || !tool.name || tool.name !== tool.name.trim() || names.has(tool.name) ||
+          [tool.title, tool.description, tool.schemaVersion].some(value => value !== undefined && typeof value !== "string") ||
+          (tool.dangerous !== undefined && typeof tool.dangerous !== "boolean")) {
+        throw new Error("Upstream FuseBase [tools_list] returned invalid or duplicate operation metadata.");
+      }
+      names.add(tool.name);
     }
     return tools;
   }
@@ -215,7 +222,9 @@ export class FusebaseGateBridge {
     options: { applyDefaults?: boolean; acceptJsonValue?: boolean } = {},
   ): Promise<unknown> {
     const effectiveTarget = target || (this.hasGate ? "gate" : "dashboards");
-    const identity = options.applyDefaults === false ? undefined : await this.getIdentity(effectiveTarget);
+    // Gate health has no arguments and rejects additional properties, including orgId.
+    const exact = options.applyDefaults === false || (effectiveTarget === "gate" && opId === "getHealth");
+    const identity = exact ? undefined : await this.getIdentity(effectiveTarget);
 
     const mergedArgs: Record<string, unknown> = { ...args };
 

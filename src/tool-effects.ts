@@ -131,10 +131,20 @@ export function toolAnnotations(name: string): ToolAnnotations {
   };
 }
 
-
-const DIRECT_READS = new Set(["getDashboardView", "listIsolatedStores", "getHealth", "listIsolatedStoreStages", "listIsolatedStoreMigrations", "getIsolatedStoreSqlMigrationStatus"]);
+/** Only confirmed reads skip direct-call review. Upstream danger flags alone do not classify writes. */
+const DIRECT_READS = new Map([
+  ["getDashboardView", "dashboards"],
+  ["getHealth", "gate"],
+  ["listIsolatedStores", "gate"],
+  ["listIsolatedStoreStages", "gate"],
+  ["listIsolatedStoreRevisions", "gate"],
+  ["getIsolatedStoreSqlMigrationStatus", "gate"],
+]);
 export function isReadOperation(name: string, args: Record<string, unknown> = {}): boolean {
   if (name === "download_attachment") return !args.saveToDisk && !args.outputPath;
-  if (name === "fusebase_direct_tool_call") return DIRECT_READS.has(String(args.opId));
+  if (name === "fusebase_direct_tool_call") {
+    const gateway = typeof args.opId === "string" && DIRECT_READS.get(args.opId);
+    return Boolean(gateway && (args.target === undefined || args.target === gateway));
+  }
   return toolAnnotations(name).readOnlyHint === true;
 }

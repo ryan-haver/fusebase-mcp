@@ -4,6 +4,7 @@
  * and a memoised init. MCP-12: an UNAUTHORIZED whoami payload must be an error.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { FusebaseGateBridge } from "../../src/gate-bridge.js";
 import { fakeClient, startServer } from "./helpers/server.js";
 
@@ -78,6 +79,15 @@ describe("current upstream discovery contracts", () => {
     await expect(bridge.toolsDescribe("unknown")).rejects.toThrow(/Upstream FuseBase/);
   });
 
+  it.each([
+    [{ name: "same" }, { name: "same" }],
+    [{ name: " " }], [{ name: "example", dangerous: "false" }],
+    [{ name: "example", schemaVersion: {} }], [{ name: "example", description: 2 }],
+  ])("rejects an ambiguous catalog entry %j", async (...tools) => {
+    stubGate(req => jsonResponse(toolResult(req.id, { tools })));
+    await expect(new FusebaseGateBridge({ gateToken: "test", useEnvironment: false }).toolsList()).rejects.toThrow("operation metadata");
+  });
+
   it("sends schemaMode and prompt groups to the selected gateway", async () => {
     const gate = stubGate((req) => jsonResponse(toolResult(req.id, { name: "getHealth" })));
     const bridge = new FusebaseGateBridge({ dashboardsToken: "t" });
@@ -89,12 +99,52 @@ describe("current upstream discovery contracts", () => {
     ]));
   });
 
-  it("exact calls do not inject scope or require a second gateway's identity", async () => {
+  it("keeps Gate health unscoped with default and exact argument settings", async () => {
     const gate = stubGate((req) => jsonResponse(toolResult(req.id, { ok: true })));
     const bridge = new FusebaseGateBridge({ gateToken: "t" });
     await bridge.toolCall("getHealth", {}, "gate", { applyDefaults: false });
+    await bridge.toolCall("getHealth");
+    const requests = gate.calls.filter(call => call.params?.name === "tool_call");
+    expect(requests.map(call => call.params?.arguments)).toEqual(Array(2).fill({ opId: "getHealth", args: {} }));
     expect(gate.toolCallCount("whoami")).toBe(0);
-    expect(gate.calls).toContainEqual(expect.objectContaining({ params: { name: "tool_call", arguments: { opId: "getHealth", args: {} } } }));
+  });
+
+  it("pins a filtered catalog while projecting compact pages and detects metadata drift beyond page one", async () => {
+    const first = { name: "readPage", title: "Read", description: "Portal", dangerous: false, schemaVersion: "a" };
+    const second = { name: "removePage", title: "Remove", description: "Portal", dangerous: true, schemaVersion: "b" };
+    const other = { name: "other", description: "Other" };
+    let rows = [first, second, other];
+    const toolsList = vi.fn(async () => rows);
+    const session = await startServer(fakeClient({ gateBridge: { hasGate: true, toolsList } }), { tier: "all" });
+    try {
+      const name = "fusebase_discover_operations";
+      const args = { query: "portal", target: "gate", limit: 1 };
+      const response = await session.mcp.callTool({ name, arguments: args });
+      const { catalogHash } = z.object({ catalogHash: z.string() }).parse(response.structuredContent);
+      expect(catalogHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(response.structuredContent).toMatchObject({ target: "gate", mode: "list", catalogHash, operations: [first], total: 2, nextOffset: 1 });
+      const next = { ...args, offset: 1, compact: true, expectedCatalogHash: catalogHash.toUpperCase() };
+      const page = await session.callText(name, next);
+      expect(JSON.parse(page.text)).toEqual({
+        catalogHash, offset: 1, total: 2, nextOffset: null,
+        operations: [{ name: "removePage", dangerous: true, schemaVersion: "b" }],
+      });
+      for (const update of [{ schemaVersion: "c" }, { dangerous: false }, { title: "Other" }, { description: "Portal changes" }]) {
+        rows = [first, { ...second, ...update }, other];
+        const stale = await session.callText(name, { ...next, offset: 0 });
+        expect(stale.isError).toBe(true);
+        expect(stale.text).toContain("Restart from offset 0");
+      }
+      rows = [second, first, other];
+      expect((await session.callText(name, next)).isError).toBe(true);
+      rows = [first, second, other];
+      for (const change of [{ target: "dashboards" }, { query: "page" }, { expectedCatalogHash: "bad" }]) {
+        expect((await session.callText(name, { ...next, ...change })).isError).toBe(true);
+      }
+      for (const args of [{ opId: "readPage", compact: true }, { promptGroups: ["authz"], expectedCatalogHash: catalogHash }]) {
+        expect((await session.callText(name, args)).text).toContain("only for lists");
+      }
+    } finally { await session.close(); }
   });
 
   it("MCP discovery filters/paginates summaries and exposes the complete describe result", async () => {

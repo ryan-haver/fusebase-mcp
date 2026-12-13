@@ -82,6 +82,23 @@ it("supports strict operator policy and retains direct input for non-interactive
   }
 });
 
+it("permits known direct reads only on their matching gateway and reviews unrecognized names", async () => {
+  const toolCall = vi.fn(async () => ({ ok: true }));
+  const session = await startServer(fakeClient({ gateBridge: { toolCall } }), { tier: "all", review: "writes" });
+  try {
+    const read = (opId: string, target: string) => session.callText("fusebase_direct_tool_call", { opId, target });
+    for (const opId of ["getHealth", "listIsolatedStores", "listIsolatedStoreStages", "listIsolatedStoreRevisions", "getIsolatedStoreSqlMigrationStatus"]) {
+      expect((await read(opId, "gate")).isError, opId).toBe(false);
+      expect((await read(opId, "dashboards")).text, opId).toContain("requires review");
+    }
+    expect((await read("getDashboardView", "dashboards")).isError).toBe(false);
+    expect((await read("getDashboardView", "gate")).text).toContain("requires review");
+    expect((await read("listIsolatedStoreMigrations", "gate")).text).toContain("requires review");
+    expect((await read("newOperation", "gate")).text).toContain("requires review");
+    expect(toolCall).toHaveBeenCalledTimes(6);
+  } finally { await session.close(); }
+});
+
 it("previews access removal and visitor access in the hosted app review", async () => {
   const { server } = createFusebaseServer({ buildClient: () => fakeClient(), allTools: true });
   const [local, remote] = InMemoryTransport.createLinkedPair();
