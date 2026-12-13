@@ -37,6 +37,10 @@ From the repository root, the shared `.mcp.json` and OpenCode V2 `opencode.json`
 
 Doctor exit codes are `0` for configuration found, `2` for incomplete setup and `1` for invalid settings or startup errors. A reference or encrypted file can exist and still fail at runtime. After connecting, use `check_session_health` for an online check. It reports Gate, Dashboards and web separately. Check the individual routes on `WARNING`. For `EXPIRED`, renew the affected credential. For `UNREACHABLE`, check endpoints and network access before changing credentials.
 
+Gate is the default for identity, discovery and direct calls when configured. If its identity check fails, these calls stop before dispatch. An explicit `target: "dashboards"` still works when that route verifies. With only Dashboards configured, it remains the default. Use `check_session_health` to diagnose each connection.
+
+If a connection drops before response headers arrive, the bridge can retry discovery and selected read-only requests once after 200 ms. Both attempts share the original timeout and cancellation signal. HTTP errors, unknown operations and writes receive no network retry. If a write loses its response, verify the target before deciding whether to try again.
+
 ## Web sessions and profiles
 
 Supply `FUSEBASE_HOST` as a hostname such as `team.nimbusweb.me` without a scheme or path. Set `FUSEBASE_ORG_ID` to the tenant ID. Sign in interactively on a trusted local machine.

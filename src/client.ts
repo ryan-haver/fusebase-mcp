@@ -10,6 +10,7 @@ import { keyedWriteLock } from "./write-lock.js";
 import { z } from "zod";
 import { collectTaskPages } from "./task-pagination.js";
 import type { GateContent } from "./gate-content.js";
+import type { Gateway } from "./gateway-rpc.js";
 import { GateDirectory } from "./gate-directory.js";
 import { checkRelation, checkedViewData, DashboardCatalog, DashboardReads, formatRows, readViewSchema, resolveColumn, rowIds, type Dashboard, type DashboardResult, type Database, type SchemaItem, type ViewSchema } from "./dashboard-reads.js";
 import { checkPageEntries, checkPageWindow, checkWorkspaces, ListingError } from "./page-listing.js";
@@ -52,7 +53,11 @@ const COLUMN_KEY_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 import { FusebaseApiError, isSafeToRetryElsewhere, wsWriteNeverSent } from "./write-safety.js";
 
 /** The CLI resolves the tenant on demand. Consumers with a preconfigured client can return it directly. */
-export type ClientProvider = (profile?: string, options?: { probe?: boolean }) => FusebaseClient | Promise<FusebaseClient>;
+export type ClientProvider = (profile?: string, options?: {
+  probe?: boolean;
+  /** Pin a gateway before verification so an outage cannot change the requested destination. */
+  requireGateway?: Gateway | "default";
+}) => FusebaseClient | Promise<FusebaseClient>;
 
 export interface FusebaseConfig {
   host: string;

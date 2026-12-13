@@ -72,6 +72,34 @@ describe("MCP request lifecycle", () => {
     } finally { await session.close(); }
   }, 5000);
 
+  it("cancels the gateway read backoff without a second send", async () => {
+    const dropped = latch();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const { id, method } = JSON.parse(String(init.body));
+      if (method === "server/discover") return new Response("Initialize first", { status: 400 });
+      if (method === "initialize") return Response.json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18" } });
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      calls.push(method);
+      if (method === "notifications/cancelled") return new Response(null, { status: 202 });
+      dropped.resolve();
+      throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    }));
+    const gateBridge = new FusebaseGateBridge({ gateToken: "test", useEnvironment: false });
+    const web = new FusebaseClient({ host: "unit.invalid", orgId: "org", gateBridge, autoRefresh: false });
+    const runtime = new ToolRuntime();
+    const session = await startServer(web, { runtime, tier: "all" });
+    try {
+      const op = new AbortController();
+      const call = session.mcp.callTool({ name: "fusebase_token_permission_catalog", arguments: {} }, { signal: op.signal });
+      await dropped.promise;
+      op.abort();
+      await expect(call).rejects.toBeDefined();
+      await vi.waitFor(() => expect(runtime.snapshot()).toMatchObject({ cancelled: 1, active: 0 }));
+      expect(calls.filter(method => method !== "notifications/cancelled")).toEqual(["tools/call"]);
+    } finally { await session.close(); }
+  }, 5000);
+
   it("lets an uncancelled peer complete the same Gate handshake without sending the cancelled operation", async () => {
     const begin = latch(), release = latch();
     const calls: string[] = [];

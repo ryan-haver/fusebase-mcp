@@ -17,6 +17,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
   // === Gate Token & Direct MCP Bridge Tools ===
 
   const id = z.string().trim().min(1).max(128);
+  const gateClient = (profile?: string) => getClient(profile, { requireGateway: "gate" });
   registerAnnotatedTool(server,
     "copy_page",
     "Copy a classic or Markdown page through Gate. Omit the destination to duplicate in place. Choose a folder in this workspace or another workspace's Unsorted folder. Returns the new pageId.",
@@ -28,7 +29,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ workspaceId, pageId, profile, ...destination }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       const bridge = client.gateBridge?.hasGate ? client.gateBridge : undefined;
       const { pageId: newId, destinationWorkspaceId, destinationFolderId } =
         await transferNote(bridge, client.organizationId, "copy", workspaceId, pageId, destination);
@@ -45,7 +46,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ workspaceId, itemIds, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       return jsonResult(await trashItems(client.gateBridge?.hasGate ? client.gateBridge : undefined, client.organizationId, workspaceId, itemIds));
     },
   );
@@ -61,7 +62,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ workspaceId, folderId, offset, limit, profile }) => {
-      const bridge = (await getClient(profile)).gateBridge;
+      const bridge = (await gateClient(profile)).gateBridge;
       if (!bridge?.hasGate) throw new Error("Listing folder files requires FUSEBASE_GATE_TOKEN.");
       return jsonResult(await listGateFiles(bridge, workspaceId, folderId, offset, limit));
     },
@@ -77,7 +78,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ workspaceId, fileId, expectedSha256, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       if (!client.gateBridge?.hasGate) throw new Error("Downloading folder files requires FUSEBASE_GATE_TOKEN.");
       const { fileName, result } = await downloadWorkspaceFile(client.gateBridge, client.organizationId, workspaceId, fileId, expectedSha256);
       return fileContent(fileName, result);
@@ -102,7 +103,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ profile, ...input }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       if (!client.gateBridge?.hasGate) throw new Error("A Gate token is required. For web sessions use upload_file.");
       const result = await attachGateFile(client.gateBridge, client.organizationId, input);
       return result.success ? jsonResult(result) : { ...jsonResult(result), isError: true };
@@ -119,7 +120,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ workspaceId, pageId, favorite, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       if (!client.gateBridge?.hasGate) throw new Error("Changing favorites requires FUSEBASE_GATE_TOKEN.");
       const op = favorite ? "addWorkspaceNoteFavorite" : "removeWorkspaceNoteFavorite";
       const args = { orgId: client.organizationId, workspaceId, noteId: pageId };
@@ -138,7 +139,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ workspaceId, tag, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       if (!client.gateBridge?.hasGate) throw new Error("Creating workspace tags requires FUSEBASE_GATE_TOKEN.");
       const args = { orgId: client.organizationId, workspaceId, body: { tag } };
       const res = await client.gateBridge.toolCall("createWorkspaceTag", args, "gate", { applyDefaults: false });
@@ -158,7 +159,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ tokenSource, includeExpired, page, limit, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       try {
         const result = await client.listTokens({
           token_source: tokenSource,
@@ -187,7 +188,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ name, scopes, permissions, expiresAt, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       try {
         const result = await client.createToken({
           name,
@@ -212,7 +213,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ tokenId, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       try {
         const result = await client.getToken(tokenId);
         return namedResult(result, "token");
@@ -230,7 +231,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ tokenId, profile }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       try {
         const result = await client.revokeToken(tokenId);
         return namedResult(result, "revocation");
@@ -249,7 +250,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ profile, operations }) => {
-      const client = await getClient(profile);
+      const client = await gateClient(profile);
       try {
         const result = operations
           ? permissionLookup(await client.resolveOperationPermissions(operations), operations)
@@ -269,7 +270,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ target, profile }) => {
-      const client = await getClient(profile);
+      const client = await getClient(profile, { requireGateway: target ?? "default" });
       try {
         const result = await client.gateWhoami(target);
         const selected = target ?? (client.gateBridge?.hasGate ? "gate" : "dashboards");
@@ -303,7 +304,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
         if ((query || compact || expectedCatalogHash) && (opId || promptGroups)) {
           throw new Error("Use query, compact and expectedCatalogHash only for lists, or supply opId and promptGroups for details.");
         }
-        const bridge = (await getClient(profile)).gateBridge;
+        const bridge = (await getClient(profile, { requireGateway: target ?? "default" })).gateBridge;
         if (!bridge) throw new Error("Operation discovery requires a Gate or Dashboards MCP token.");
         const gateway = target ?? (bridge.hasGate ? "gate" : "dashboards");
         let result: unknown;
@@ -355,7 +356,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ opId, args, applyDefaults, target, profile }) => {
-      const client = await getClient(profile);
+      const client = await getClient(profile, { requireGateway: target ?? "default" });
       try {
         if (!client.gateBridge) {
           throw new Error("Direct operations require a Gate or Dashboards token.");

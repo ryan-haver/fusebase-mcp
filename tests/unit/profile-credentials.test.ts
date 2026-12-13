@@ -3,6 +3,7 @@ import { buildClient, clientProvider, setProxyRelayUrl } from "../../src/client-
 import { FusebaseGateBridge } from "../../src/gate-bridge.js";
 import { resolveTokens } from "../../src/config.js";
 import { loadEncryptedCookie, loadEncryptedToken } from "../../src/crypto.js";
+import { startServer } from "./helpers/server.js";
 
 vi.mock("../../src/crypto.js", async (original) => ({
   ...await original<typeof import("../../src/crypto.js")>(),
@@ -106,6 +107,50 @@ it.each(["gate", "dashboards"] as const)("keeps only verified routes during a %s
   expect(second.gateBridge?.hasDashboards).toBe(true);
   expect(probe).toHaveBeenCalledTimes(3);
   expect(probe).toHaveBeenLastCalledWith(failed);
+});
+
+it("keeps a configured Gate destination on identity failure, including implicit direct calls", async () => {
+  vi.stubEnv("FUSEBASE_TOKEN", "route-selection");
+  let unavailable = true;
+  const whoami = vi.spyOn(FusebaseGateBridge.prototype, "whoami").mockImplementation(async target => {
+    if (target === "gate" && unavailable) throw new Error("private upstream details");
+    return { org: { id: "unit-org" }, server: { name: target } };
+  });
+  const send = vi.spyOn(FusebaseGateBridge.prototype, "toolCall").mockResolvedValue({ ok: true });
+  const list = vi.spyOn(FusebaseGateBridge.prototype, "toolsList").mockResolvedValue([]);
+  const session = await startServer(undefined, { tier: "all", buildClient: clientProvider() });
+  try {
+    for (const [tool, args] of [
+      ["fusebase_gate_whoami", {}],
+      ["fusebase_token_permission_catalog", {}],
+      ["fusebase_discover_operations", {}],
+      ["fusebase_direct_tool_call", { opId: "getHealth" }],
+      ["fusebase_direct_tool_call", { opId: "getHealth", target: "gate" }],
+    ] as const) {
+      const result = await session.callText(tool, args);
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("configured Gate identity");
+      expect(result.text).not.toMatch(/private upstream details|FUSEBASE_GATE_TOKEN/);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    const explicit = await session.callText("fusebase_gate_whoami", { target: "dashboards" });
+    expect(JSON.parse(explicit.text).server.name).toBe("dashboards");
+    expect(whoami).toHaveBeenLastCalledWith("dashboards");
+    unavailable = false;
+    const recovered = await session.callText("fusebase_token_permission_catalog");
+    expect(recovered.isError).toBe(false);
+    expect(send).toHaveBeenCalledExactlyOnceWith("listPermissionCatalog", {});
+  } finally { await session.close(); }
+});
+
+it("keeps Dashboards as the default when it is the only configured gateway", async () => {
+  vi.stubEnv("FUSEBASE_DASHBOARDS_TOKEN", "only-dashboards");
+  vi.spyOn(FusebaseGateBridge.prototype, "whoami").mockResolvedValue({ org: { id: "unit-org" } });
+  const provide = clientProvider();
+  const client = await provide(undefined, { requireGateway: "default" });
+  expect(client.gateBridge?.hasGate).toBe(false);
+  expect(client.gateBridge?.hasDashboards).toBe(true);
 });
 
 it("preserves a configured cookie without unverified tokens and fails closed for token-only users", async () => {

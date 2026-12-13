@@ -6,6 +6,7 @@ type Request = { id: number; method: string; params: { name: string } };
 const rpc = (id: number, result: unknown) => ({ jsonrpc: "2.0", id, result });
 const reply = (id: number, data: unknown) => Response.json(rpc(id, { structuredContent: data }));
 const identity = { auth: { org: { id: "org" } }, server: { name: "test", version: "2" } };
+const disconnect = (code = "ECONNRESET") => new TypeError("fetch failed", { cause: Object.assign(new Error("socket closed"), { code }) });
 
 function upstream(respond: (req: Request, headers: Headers) => Response | Promise<Response>, stateless = false) {
   let sessions = 0;
@@ -32,6 +33,69 @@ function upstream(respond: (req: Request, headers: Headers) => Response | Promis
 afterEach(() => vi.unstubAllGlobals());
 
 describe("upstream MCP transport", () => {
+  it.each([
+    ["gate", "whoami", ""],
+    ["gate", "tool_call", "listIsolatedStores"],
+    ["gate", "tool_call", "resolveOperationPermissions"],
+    ["dashboards", "tool_call", "getDashboardView"],
+    ["dashboards", "tool_call", "getAllDatabases"],
+  ] as const)("recovers a disconnected %s %s %s once, keeping the original request and deadline", async (target, name, opId) => {
+    const sends: RequestInit[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const { id, method } = JSON.parse(String(init.body));
+      const meta = { resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": { name: "fixture", version: "1" } } };
+      if (method === "server/discover") return Response.json(rpc(id, {
+        ...meta, supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, ttlMs: 0, cacheScope: "private",
+      }));
+      sends.push(init);
+      if (sends.length === 1) throw disconnect("UND_ERR_SOCKET");
+      return Response.json(rpc(id, { ...meta, structuredContent: { ok: true } }));
+    }));
+    const channel = new GatewayRpc(target, "https://example.invalid/mcp", "test", 3000, 8192);
+    await expect(channel.call(name, opId ? { opId, args: {} } : {})).resolves.toEqual({ ok: true });
+    expect(sends).toHaveLength(2);
+    expect(sends[0].signal).toBe(sends[1].signal);
+    expect(sends[0].body).toBe(sends[1].body);
+  });
+
+  it("recovers a lost discovery response before dispatching an operation exactly once", async () => {
+    const { calls, bridge } = upstream(({ id }) => reply(id, { ok: true }));
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockRejectedValueOnce(disconnect("EAI_AGAIN"));
+    await expect(bridge.toolCall("createWorkspaceNote", {}, "gate", { applyDefaults: false })).resolves.toEqual({ ok: true });
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method)).toEqual([
+      "server/discover", "server/discover", "initialize", "notifications/initialized", "tools/call",
+    ]);
+    expect(calls.filter(name => name === "tool_call")).toHaveLength(1);
+  });
+
+  it.each([
+    ["listIsolatedStores", "ECONNRESET", 2],
+    ["listIsolatedStores", "CERT_HAS_EXPIRED", 1],
+    ["listIsolatedStores", "ENOTFOUND", 1],
+    ["createWorkspaceNote", "ECONNRESET", 1],
+    ["getUnknown", "UND_ERR_SOCKET", 1],
+    ["getDashboardView", "ECONNRESET", 1],
+  ] as const)("limits retries for Gate %s after %s to %i total calls", async (opId, code, count) => {
+    const { bridge, calls } = upstream(() => { throw disconnect(code); });
+    await expect(bridge.toolCall(opId)).rejects.toThrow(/fetch failed/);
+    expect(calls.filter(name => name === "tool_call")).toHaveLength(count);
+  });
+
+  it.each([401, 403, 429, 503])("does not retry a known read after an HTTP %i response", async status => {
+    const { bridge, calls } = upstream(() => new Response("unavailable", { status }));
+    await expect(bridge.toolCall("listIsolatedStores")).rejects.toThrow(String(status));
+    expect(calls.filter(name => name === "tool_call")).toHaveLength(1);
+  });
+
+  it("honors the original timeout during the delay between read attempts", async () => {
+    const fetch = vi.fn(async () => { throw disconnect(); });
+    vi.stubGlobal("fetch", fetch);
+    const channel = new GatewayRpc("gate", "https://gate.invalid/mcp", "test", 50, 8192);
+    await expect(channel.call("whoami", {})).rejects.toThrow(/timed out after 50/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([401, 403, 429, 503])("propagates discovery HTTP %i without downgrade or tool dispatch", async status => {
     const fetch = vi.fn(async () => new Response("unavailable", { status }));
     vi.stubGlobal("fetch", fetch);

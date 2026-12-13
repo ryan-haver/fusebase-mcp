@@ -1,5 +1,7 @@
 /** Streamable HTTP client for Gate and Dashboards. One negotiated channel per target. */
 import { Client, ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { setTimeout as delay } from "node:timers/promises";
+import { isReadOperation } from "./tool-effects.js";
 import { redactDiagnosticUrl, redactUpstreamDetail } from "./error-redaction.js";
 import { checkCancelled, reportProgress, requestSignal, requestTimeout, sharedOperation } from "./request-context.js";
 import { envFlag } from "./config.js";
@@ -10,6 +12,20 @@ import { object, detail, rejectedResult, retryHint, type JsonObject } from "./up
 export type Gateway = "gate" | "dashboards";
 
 type ReplyId = number | string | undefined;
+
+const transientCodes = new Set(["EAI_AGAIN", "ECONNRESET", "EPIPE", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/** Inspect the actual outgoing method and gateway. A name prefix cannot prove a read. */
+function retryableRead(method: string, params: JsonObject | undefined, target: Gateway) {
+  if (method === "server/discover") return true;
+  if (method !== "tools/call" || !params) return false;
+  if (typeof params.name === "string" && ["whoami", "tools_list", "tools_describe", "prompts_search"].includes(params.name)) return true;
+  if (params.name !== "tool_call" || !object(params.arguments)) return false;
+  const { opId } = params.arguments;
+  if (target === "gate" && (opId === "listPermissionCatalog" || opId === "resolveOperationPermissions")) return true;
+  if (target === "dashboards" && (opId === "getAllDatabases" || opId === "getDashboards")) return true;
+  return isReadOperation("fusebase_direct_tool_call", { opId, target });
+}
 
 const MISSING_SESSION = /missing session|session not found|no valid session|invalid session|session (?:id )?(?:has )?expired|mcp-session-id header is required/i;
 
@@ -135,13 +151,25 @@ export class GatewayRpc {
     // legacy event stream without opening a persistent socket for each profile.
     if (init.method === "GET") return new Response(null, { status: 405 });
     if (init.method !== "POST" || typeof init.body !== "string") throw new Error("Unexpected gateway transport request.");
-    const request: { id?: number | string; method: string } = JSON.parse(init.body);
+    const request: { id?: ReplyId; method: string; params?: JsonObject } = JSON.parse(init.body);
     const probe = request.method === "server/discover";
     const endpoint = redactDiagnosticUrl(this.url);
     const signal = requestTimeout(this.timeoutMs, init.signal);
     reportProgress("Contacting FuseBase gateway");
     try {
-      const res = await fetch(this.url, { ...init, signal });
+      // Only recover a known read that lost the connection before response headers.
+      // Keep the original timeout and cancellation signal across the single retry.
+      const send = () => fetch(this.url, { ...init, signal });
+      let res: Response;
+      try { res = await send(); }
+      catch (error) {
+        if (signal.aborted || !(error instanceof TypeError) || !object(error.cause) ||
+            typeof error.cause.code !== "string" || !transientCodes.has(error.cause.code) ||
+            !retryableRead(request.method, request.params, this.target)) throw error;
+        reportProgress("Reconnecting to FuseBase for a read");
+        await delay(200, undefined, { signal });
+        res = await send();
+      }
       const { data, text } = await readReply(res, request.id, this.maxBytes);
       const error = data?.error;
       const sessionId = res.headers.get("mcp-session-id");

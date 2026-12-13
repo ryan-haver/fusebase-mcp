@@ -114,6 +114,7 @@ export function clientProvider(readOnly = false): ClientProvider {
     // Health checks query each route independently and may need a domain for the cookie probe.
     if (gateBridge && (!probe || (cookie && (!host || !orgId)))) {
       const targets = (["gate", "dashboards"] as const).filter(t => t === "gate" ? gateBridge.hasGate : gateBridge.hasDashboards);
+      const required = options?.requireGateway === "default" ? targets[0] : options?.requireGateway;
       const attempts = await Promise.allSettled(targets.map(target => gateBridge.getIdentity(target)));
       checkCancelled();
       const verified = new Set<Gateway>();
@@ -123,6 +124,9 @@ export function clientProvider(readOnly = false): ClientProvider {
           verified.add(targets[i]);
         } else if (!probe && result.reason instanceof GatewayIdentityError) {
           throw result.reason;
+        } else if (!probe && targets[i] === required) {
+          const label = required === "gate" ? "Gate" : "Dashboards";
+          throw new Error(`Could not verify the configured ${label} identity. Run check_session_health to check access and connectivity. The requested operation was not sent.`, { cause: result.reason });
         }
       }
       if (!probe && verified.size < targets.length) {
