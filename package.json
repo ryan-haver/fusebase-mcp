@@ -76,6 +76,7 @@
     "setup:browser": "playwright install chromium",
     "auth": "node dist/auth.js",
     "test:conformance": "npm run build && node scripts/test-conformance.mjs",
+    "test:providers": "npm run build && node scripts/test-providers.mjs",
     "test:package": "npm run build && node scripts/test-package.mjs",
     "bundle": "npm run build && node scripts/build-bundles.mjs",
     "prepack": "npm run build",

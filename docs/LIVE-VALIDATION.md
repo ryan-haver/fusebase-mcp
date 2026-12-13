@@ -58,8 +58,11 @@ treat an accepted write as a read-back, or apply a historical pass to a differen
 - One protocol rerun stopped when ActivePieces sign-in returned HTTP 503. Cleanup was
   verified against the original journal after the service recovered. A separate successful
   data run rechecked read access. The failed run remains a failure.
-- OAuth tests used a controlled issuer. Telemetry checks used an in-memory exporter.
-  No external identity provider or collector deployment was certified. Browser checks
+- The SDK obtained separate reader and writer grants from an ephemeral HTTPS issuer.
+  The scope challenge preceded each simulated write. A local [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/troubleshooting/)
+  received both client and server spans and duration histograms. With tracing disabled it
+  received no MCP data. The repeatable provider suite inspects HTTP exports on loopback.
+  External identity and monitoring deployments remain untested. Browser checks
   covered the explorer and dashboard, including narrow viewports. Protocol conformance
   tests cover the selected scenarios only.
 

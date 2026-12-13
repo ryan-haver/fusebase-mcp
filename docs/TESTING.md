@@ -21,12 +21,18 @@ npm run hooks:install   # git config core.hooksPath .githooks
 npm run test:offline
 npm run test:package -- --legacy-sdk   # clean install and separate v1.32.2 consumer, requires registry access
 npm run test:conformance             # isolated official protocol scenarios, requires registry access
+npm run test:providers               # loopback OAuth and OTLP, requires registry access
 npm run test:explorer                # needs Playwright Chromium, installed by npm run setup:browser
 ```
 
 For [MCP v2](MCP-V2.md), the default unit client negotiates `2026-07-28`. After building, run `FUSEBASE_TEST_PROTOCOL=legacy npx vitest run` on POSIX or set `$env:FUSEBASE_TEST_PROTOCOL='legacy'` before `npx vitest run` on PowerShell to repeat the shared tests with 2025 negotiation. Protocol-specific tests always exercise their target revision. The CI minimum-Node Linux job runs both. The separate `--legacy-sdk` package check drives the packed server from an isolated SDK 1.32.2 client over stdio, sessionful and stateless HTTP, and legacy SSE. The v1 package never ships with this project.
 
 The [MCP conformance runner](https://github.com/modelcontextprotocol/conformance) checks catalogs and wire schemas for `2026-07-28`, `2025-11-25` and `2025-06-18`. It covers initialization, caching, missing resources, headers and concurrent POST requests where applicable. Session lifecycle checks also cover `2025-03-26`. A permitted JSON response to a concurrent modern request is reported separately from the pass count. It uses a separate installation of the pinned alpha runner with a loopback-only server and an offline client provider. Scenarios that require the reference implementation's sample tools and resources are out of scope. The resulting report covers only the named scenarios. Reports and the temporary install go under `FUSEBASE_TEST_ARTIFACT_DIR` or `scratch/`.
+
+The optional `test:providers` command runs after a clean install of [pinned fixtures](../tests/providers/package.json) in `FUSEBASE_TEST_ARTIFACT_DIR` or `scratch/`. The fixtures get separate processes, a private data directory and no workspace credentials. The in-memory adapter warning from the [test issuer](https://github.com/panva/node-oidc-provider) is expected. Neither service listens beyond loopback.
+
+- **OAuth** uses an ephemeral HTTPS issuer, signing keys and the SDK's client-credentials provider. It checks discovery, key caching, a read-only grant, a scope challenge before a write, automatic scope escalation, exactly one simulated write per authorized request, and an earlier HTTP client. Certificate trust changes stay in the test process.
+- **Telemetry** uses the [OpenTelemetry HTTP exporters](https://opentelemetry.io/docs/languages/js/exporters/) with a local receiver and simulated gateway. It checks opt-out, both span kinds, both duration histograms and omission of test arguments and bearer values. The SDK uses the 1.9 API line. Keep exporter peer dependencies compatible when updating the separate lockfile.
 
 The offline tests include `mcp-events`, `mcp-tasks`, `mcp-input`, `mcp-http-features`, `oauth` and `http-server`. The OAuth suite generates short-lived signing keys in memory. It checks challenges against both HTTP revisions, caller isolation and renewals without contacting an identity provider. The Events suite uses fake page and view snapshots, including cursor gaps and cancellation. For managed deployments, verify the actual issuer, key rotation and client grant flow separately before rollout.
 

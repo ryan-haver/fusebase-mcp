@@ -1,0 +1,14 @@
+{
+  "name": "fusebase-provider-fixtures",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.223.1",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.1",
+    "@opentelemetry/sdk-metrics": "2.12.1",
+    "@opentelemetry/sdk-trace": "2.12.1",
+    "oidc-provider": "9.16.1",
+    "selfsigned": "5.5.0"
+  }
+}
