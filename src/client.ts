@@ -95,6 +95,7 @@ import type {
   FusebaseCreateTaskPayload,
   FusebaseAgent,
   FusebaseMentionEntity,
+  FusebaseMentionDirectory,
   FusebaseNavMenuItem,
   FusebaseActivityItem,
   FusebaseTaskUsage,
@@ -192,6 +193,10 @@ export function completeTopLevelFields(text: string): Record<string, unknown> | 
   return null;
 }
 
+export class AutomationSessionRequiredError extends Error {
+  constructor() { super("Automations require a web session. Sign in with fusebase-auth."); }
+}
+
 export class FusebaseClient {
   private baseUrl: string;
   private orgId: string;
@@ -240,7 +245,7 @@ export class FusebaseClient {
   /** Ensure ActivePieces automation auth token and projectId are resolved */
   async ensureAutomationAuth(): Promise<{ token: string; projectId: string }> {
     if (this.automationAuth) return this.automationAuth;
-    if (!this.cookie) throw new Error("Automations require a web session. Sign in with fusebase-auth.");
+    if (!this.cookie) throw new AutomationSessionRequiredError();
     if (!this.host || !this.orgId) throw new Error("Set FUSEBASE_HOST and FUSEBASE_ORG_ID before using automations.");
     const sessionId = this.cookie.match(/(?:^|;\s*)eversessionid=([^;]+)/)?.[1]?.trim() || this.sessionId;
     // Send only the web session during bootstrap. Never cache a partially initialized pair.
@@ -744,15 +749,18 @@ export class FusebaseClient {
     workspaceId: string,
     limit = 10,
   ): Promise<RecentNotesResponse> {
-    const result = await this.request<RecentNotesResponse>(
+    const result = await this.request<{ notes: FusebaseNote[]; count: number | string }>(
       apiPath`/v2/api/web-editor/notes/recent/${workspaceId}` +
         `?count=1&type=note&limit=${encodeURIComponent(limit)}&offset=0`,
     );
-    if (!Array.isArray(result?.notes) || !Number.isSafeInteger(result.count) || result.count < 0) {
+    // Recent notes can carry the total as a decimal string, unlike the regular page list.
+    const count = typeof result?.count === "string" && /^\d+$/.test(result.count) ? Number(result.count) : result?.count;
+    if (!Array.isArray(result?.notes) || typeof count !== "number" || !Number.isSafeInteger(count) ||
+        count < result.notes.length || result.notes.length > limit) {
       throw new ListingError("Invalid recent pages response.");
     }
     checkPageEntries(result.notes, workspaceId);
-    return result;
+    return { notes: result.notes, count };
   }
 
   /** Create a new page */
@@ -1619,8 +1627,8 @@ export class FusebaseClient {
   /** Get mentionable entities for a workspace */
   async getMentionEntities(
     workspaceId: string,
-  ): Promise<FusebaseMentionEntity[]> {
-    return this.request<FusebaseMentionEntity[]>(
+  ): Promise<FusebaseMentionEntity[] | FusebaseMentionDirectory> {
+    return this.request<FusebaseMentionEntity[] | FusebaseMentionDirectory>(
       apiPath`/v2/api/web-editor/mention-entities/${workspaceId}`,
     );
   }
@@ -1676,8 +1684,8 @@ export class FusebaseClient {
   }
 
   /** Get workspace email addresses */
-  async getWorkspaceEmails(workspaceId: string): Promise<FusebaseWorkspaceEmail[]> {
-    return this.request<FusebaseWorkspaceEmail[]>(
+  async getWorkspaceEmails(workspaceId: string): Promise<FusebaseWorkspaceEmail[] | FusebaseWorkspaceEmail> {
+    return this.request<FusebaseWorkspaceEmail[] | FusebaseWorkspaceEmail>(
       apiPath`/v1/workspaces/${workspaceId}/emails`,
     );
   }
@@ -1826,10 +1834,19 @@ export class FusebaseClient {
     if (!this.cookie && bridge?.hasDashboards) {
       return new DashboardCatalog((operation, args) => bridge.toolCall(operation, args, "dashboards", { applyDefaults: false }), org);
     }
-    return new DashboardCatalog((operation, args) => {
+    return new DashboardCatalog(async (operation, args) => {
       const endpoint = operation === "getDashboards" ? "dashboards" : "databases";
       const query = new URLSearchParams(Object.entries(args).map(([name, value]) => [name, String(value)]));
-      return this.request(`/v4/api/proxy/dashboard-service/v1/${endpoint}?${query}`);
+      const path = `/v4/api/proxy/dashboard-service/v1/${endpoint}?${query}`;
+      try {
+        return await this.request(path);
+      } catch (error) {
+        // Catalog pages are GETs. Retry one timeout, never a cancellation or a write.
+        if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+        checkCancelled();
+        reportProgress("Retrying a slow FuseBase catalog page");
+        return this.request(path, { timeoutMs: 2 * TIMEOUT_GET });
+      }
     }, org);
   }
 
@@ -3447,7 +3464,7 @@ export class FusebaseClient {
     columnKeys: string[];
     nextPage: number | null;
     columns?: Array<{ key: string; name: string; type: string }>;
-    meta: { total: number; page: number; limit: number; total_pages: number };
+    meta: { total: number; page: number; limit: number; total_pages: number; paginationSource?: "returned_rows" };
   }> {
     const raw = await this.getDatabaseData(dashboardId, viewId, options);
     let columns: DashboardViewColumn[] = [];

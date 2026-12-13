@@ -2,7 +2,7 @@ import { registerAnnotatedTool } from "./registry.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ClientProvider } from "../client.js";
-import { errorResult, jsonResponse } from "./helpers.js";
+import { errorResult, namedResult } from "./helpers.js";
 
 export function registerMentionEntitiesTools(server: McpServer, getClient: ClientProvider): void {
   // === Mention Entities ===
@@ -17,7 +17,7 @@ export function registerMentionEntitiesTools(server: McpServer, getClient: Clien
       const client = await getClient(profile);
       try {
         const entities = await client.getMentionEntities(workspaceId);
-        return jsonResponse(entities, "entities");
+        return namedResult(entities, "entities");
       } catch (error) {
         return errorResult(error);
       }

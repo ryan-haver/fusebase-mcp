@@ -80,6 +80,22 @@ describe("token-only dashboard routes", () => {
     expect(urls[2].searchParams.get("include_expanded")).toBe("true");
   });
 
+  it("retries only an expired catalog read, once, on the same page", async () => {
+    const client = new FusebaseClient({ host: "catalog-retry.invalid", cookie: "web", orgId: "o" });
+    const timeout = new DOMException("slow", "TimeoutError");
+    const fetch = vi.fn().mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(Response.json({ success: true, data: [dashboard] }))
+      .mockRejectedValueOnce(new DOMException("cancelled", "AbortError"))
+      .mockRejectedValue(timeout);
+    vi.stubGlobal("fetch", fetch);
+    await expect(client.listDatabases()).resolves.toMatchObject([{ dashboardId: "dash" }]);
+    expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+    await expect(client.listDatabases()).rejects.toThrow("cancelled");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await expect(client.listDatabases()).rejects.toThrow("slow");
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
   it("rejects organization mismatches, unexpected database IDs and incomplete compact listings", async () => {
     const { client, call } = setup();
     await expect(client.listDatabases("other")).rejects.toThrow(/organization ID/);
@@ -160,6 +176,31 @@ describe("token-only dashboard routes", () => {
     await expect(client.getDatabaseRows("dash", "v", options)).rejects.toThrow(message);
     await expect(web.getDatabaseData("dash", "v", options)).rejects.toThrow(message);
     expect(call).toHaveBeenCalledOnce();
+  });
+
+  it("normalizes the empty-match sentinel and pages bypass results without trusting the zero counters", async () => {
+    const { client, call } = setup();
+    const meta = { page: 0, total: 0, total_pages: 0, limit: 1 };
+    const data = [{ root_index_value: "a", cost: 12 }, { root_index_value: "b", cost: 7 }];
+    call.mockResolvedValueOnce({ meta, data: [] }).mockResolvedValue({ meta, data });
+    const request = { resolveNames: false, rowIds: ["a", "b"], columnKeys: ["cost"], limit: 1 };
+    const empty = await client.getDatabaseRows("dash", "view", request);
+    expect(empty).toMatchObject({ rows: [], nextPage: null, meta: { page: 1, total: 0, total_pages: 0 } });
+    const fresh = { ...request, cacheStrategy: "bypass" as const };
+    const first = await client.getDatabaseRows("dash", "view", fresh);
+    expect(first).toMatchObject({ rows: [{ rowUuid: "a" }], nextPage: 2,
+      meta: { page: 1, limit: 1, total: 2, total_pages: 2, paginationSource: "returned_rows" } });
+    const last = await client.getDatabaseRows("dash", "view", { ...fresh, page: 2 });
+    expect(last).toMatchObject({ rows: [{ rowUuid: "b" }], nextPage: null, meta: { page: 2 } });
+    await expect(client.getDatabaseRows("dash", "view", { ...fresh, rowIds: ["a"] })).rejects.toThrow(/rowIds/);
+    await expect(client.getDatabaseRows("dash", "view", request)).rejects.toThrow(/inconsistent pagination/);
+    call.mockResolvedValueOnce({ meta: { ...meta, total: 2 }, data });
+    await expect(client.getDatabaseRows("dash", "view", fresh)).rejects.toThrow(/inconsistent pagination/);
+    // Check both limits, including servers that return zero for an unknown limit.
+    for (const [limit, requested] of [[1, 1], [1, 2], [0, 1], [2, 1]]) {
+      call.mockResolvedValueOnce({ meta: { page: 1, total: 2, total_pages: 2, limit }, data });
+      await expect(client.getDatabaseRows("dash", "view", { ...request, limit: requested })).rejects.toThrow(/more rows/);
+    }
   });
 
   it("keeps zero IDs and values when a system dashboard returns numeric IDs", async () => {

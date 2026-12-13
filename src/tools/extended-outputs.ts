@@ -9,6 +9,7 @@ const record = z.looseObject({});
 const records = z.array(record);
 const items = z.array(z.unknown());
 const unavailable = z.record(text, text).optional();
+const taskQuota = z.union([z.looseObject({ count, limit: z.number().nullable(), reached: z.boolean() }), items]);
 const usage = z.looseObject({ current: z.number(), max: z.number() });
 const activity = z.looseObject({ notes: items, comments: items, mentions: items });
 const command = z.looseObject({ success: z.boolean(), stdout: text, stderr: text, exitCode: z.number().int().nullable() });
@@ -31,7 +32,7 @@ export const extendedOutputs = {
   }),
   get_usage_summary: usage.extend({ currentStorage: z.number(), maxStorage: z.number() }),
   get_org_features: z.object({ features: records }),
-  get_org_permissions: z.looseObject({ workspaceMembers: items, permissions: record }),
+  get_org_permissions: z.looseObject({ workspaceMembers: items, permissions: z.union([record, items]) }),
   get_org_trials: z.object({ trials: items }),
   get_billing_info: z.looseObject({ credit: z.unknown(), activeCoupons: z.unknown(), couponTokens: z.unknown(), unavailable }),
   get_user_preferences: z.looseObject({
@@ -39,7 +40,7 @@ export const extendedOutputs = {
   }),
   set_sidebar_collapsed: z.object({ success: yes, collapsed: z.boolean() }),
   get_workspace_detail: z.looseObject({ globalId: text, orgId: text }),
-  get_workspace_emails: z.object({ emails: records }),
+  get_workspace_emails: z.object({ emails: z.array(z.looseObject({ workspaceId: text, notesEmail: text, userId: z.union([z.number(), text]) })) }),
   get_workspace_info: z.looseObject({ orgId: text }),
   get_workspace_members_v1: z.object({ members: items }),
   get_workspace_premium_status: z.object({ status: z.unknown() }),
@@ -49,12 +50,12 @@ export const extendedOutputs = {
   get_active_import_status: z.object({ importStatus: z.unknown() }),
   get_navigation_menu: z.object({ menu: records }),
   get_task_description: z.object({ description: z.unknown() }),
-  get_task_usage: z.looseObject({ deadlineDates: items, reminders: items }),
+  get_task_usage: z.looseObject({ deadlineDates: taskQuota, reminders: taskQuota }),
   get_task_count: z.object({ workspaceId: text, count }),
   get_tasks_workspace_summary: z.object({ summary: items }),
   get_task_time_tracking: z.object({ timeData: z.unknown() }),
   get_activity_stream: activity,
-  get_mention_entities: z.object({ entities: records }),
+  get_mention_entities: z.object({ entities: z.union([records, z.looseObject({ members: records, folders: records, workspaces: records })]) }),
   fusebase_poll_mentions: activity,
   fusebase_post_comment: z.object({ workspaceId: text, pageId: text, result: z.unknown() }),
   fusebase_reply_comment: comment,

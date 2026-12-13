@@ -676,7 +676,16 @@ export function registerCoreTools(
       const client = await getClient(profile);
       try {
         if (pageId) return jsonResponse(await client.getPageTags(workspaceId, pageId), "tags");
-        return jsonResponse(await client.getTags(workspaceId), "tags");
+        const result = await client.getTags(workspaceId);
+        if (result.workspaceId !== workspaceId && workspaceId !== "default") {
+          throw new Error("Workspace tags returned for a different workspace. Check the requested ID.");
+        }
+        // Gate returns strings. Preserve web tag metadata for text clients and expose the same
+        // string list through structuredContent on either route.
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(result) }],
+          structuredContent: { workspaceId: result.workspaceId, tags: result.tags.map(t => typeof t === "string" ? t : t.tag) },
+        };
       } catch (error) {
         return errorResult(error);
       }

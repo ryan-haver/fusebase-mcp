@@ -134,7 +134,7 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
 
   registerAnnotatedTool(server,
     "get_task_usage",
-    "Get task usage statistics for a workspace, including upcoming deadline dates and active reminders. Useful for understanding task workload and scheduling pressure in a workspace.",
+    "Get usage counts and plan limits for deadline dates and reminders in a workspace. Check reached before scheduling more.",
     {
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
@@ -217,7 +217,11 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       const client = await getClient(profile);
       try {
         const emails = await client.getWorkspaceEmails(workspaceId);
-        return jsonResponse(emails, "emails");
+        // The web API also returns a single routing address. Preserve text clients' existing shape.
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(emails) }],
+          structuredContent: { emails: Array.isArray(emails) ? emails : [emails] },
+        };
       } catch (error) {
         return errorResult(error);
       }
@@ -281,8 +285,9 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
     }, async ({ profile }) => {
       const client = await getClient(profile);
       try {
-        const perms = await client.getOrgPermissions();
-        return jsonResponse(perms, "perms");
+        // The full upstream response can include private pending invitation links.
+        const { workspaceMembers, orgMembers, permissions, users, avatars, usage } = await client.getOrgPermissions();
+        return jsonResponse({ workspaceMembers, orgMembers, permissions, users, avatars, usage });
       } catch (error) {
         return errorResult(error);
       }

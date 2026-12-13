@@ -97,7 +97,7 @@ Column mutations use a web session. A fresh `get_database_schema` returns `schem
 
 ### Read just the rows and columns you need
 
-Use these arguments with `get_database_rows` after replacing the sample IDs and keys. The filter and sort apply to this read only. For an exact read-back, add `rowIds` with up to 100 returned row IDs. Omit `resolveNames` for friendly names, or set it to false to skip the schema lookup.
+Use these arguments with `get_database_rows` after replacing the sample IDs and keys. The filter and sort apply to this read only. For an exact read-back, replace `filters` with `rowIds` and pass up to 100 IDs as separate strings. Omit `resolveNames` for friendly names, or set it to false to skip the schema lookup.
 
 ```json
 {
@@ -106,13 +106,15 @@ Use these arguments with `get_database_rows` after replacing the sample IDs and 
   "columnKeys": ["item-name", "item-cost"],
   "filters": {"logic": "AND", "conditions": [{"key": "item-cost", "operator": "greater_than", "value": 100}]},
   "sort": {"by": "item-cost", "order": "DESC"},
-  "cacheStrategy": "bypass",
+  "cacheStrategy": "reset",
   "limit": 25,
   "resolveNames": false
 }
 ```
 
 Follow `nextPage` by passing it back as `page`. Stop at null. The same query options work on `get_database_data` and `get_database_entity` except for `resolveNames`. For Clients dashboards, try `cacheStrategy: "reset"` if results are stale. Selectors limit data in a request. Use upstream permissions for access control.
+
+FuseBase ignores filters when given exact row IDs. The server rejects that combination. It also rejects filters or a sort with `cacheStrategy: "bypass"`, which can skip both. Use `"reset"` for fresh filtered or sorted reads. When the service returns a bypass result with zero pagination counters, the server checks every returned row and column against your selectors, then paginates the returned set locally. `meta.paginationSource` is `"returned_rows"` in that case and for empty results with zero counters. Repeated column labels keep their raw keys in `namedCells` so neither value is lost.
 
 ### Save view settings
 

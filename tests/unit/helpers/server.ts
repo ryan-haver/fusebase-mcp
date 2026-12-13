@@ -25,7 +25,7 @@ export function fakeClient(overrides: Record<string, unknown> = {}): FusebaseCli
 
 export const testProtocol = process.env.FUSEBASE_TEST_PROTOCOL === "legacy" ? "2025-11-25" : "2026-07-28";
 
-export async function startServer(client: FusebaseClient = fakeClient(), opts: { tier?: "core" | "all" } & Partial<ServerDeps> = {}) {
+export async function startServer(client: FusebaseClient = fakeClient(), { listen = true, ...opts }: { tier?: "core" | "all"; listen?: boolean } & Partial<ServerDeps> = {}) {
   const { server, catalog } = createFusebaseServer({ buildClient: () => client, allTools: opts.tier === "all", ...opts });
 
   const mcp = new Client({ name: "unit", version: "0" }, {
@@ -40,7 +40,7 @@ export async function startServer(client: FusebaseClient = fakeClient(), opts: {
   const connection = serveStdio(() => server, { transport: taskTransport(serverSide, server) });
   await mcp.connect(clientSide);
   if (mcp.getNegotiatedProtocolVersion() !== testProtocol) throw new Error("Unexpected test protocol negotiation.");
-  if (mcp.getProtocolEra() === "modern" && mcp.getServerCapabilities()?.tools?.listChanged) {
+  if (listen && mcp.getProtocolEra() === "modern" && mcp.getServerCapabilities()?.tools?.listChanged) {
     await mcp.listen({ toolsListChanged: true });
   }
 

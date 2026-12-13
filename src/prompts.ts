@@ -429,9 +429,9 @@ Please synthesize:
         promptPage(client, workspaceId, pageId, contentVersion),
         client.getTags(workspaceId).catch(() => undefined),
       ]);
-      const tagList: Array<string | { title?: string; name?: string }> =
+      const tagList: Array<string | { tag?: string; title?: string; name?: string }> =
         Array.isArray(tags) ? tags : tags?.tags ?? [];
-      const workspaceTags = tagList.map(t => typeof t === "string" ? t : t.title || t.name).filter(Boolean);
+      const workspaceTags = tagList.map(t => typeof t === "string" ? t : t.tag || t.title || t.name).filter(Boolean);
 
       const tagsContext = workspaceTags.length > 0
         ? `\nAvailable Workspace Tags:\n${untrustedBlock("tags", workspaceTags.join(", "), 2000)}`

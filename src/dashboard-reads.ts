@@ -22,8 +22,9 @@ const database = z.looseObject({
 const viewData = z.looseObject({
   data: z.array(object),
   meta: z.looseObject({
-    total: z.number().int().nonnegative(), page: z.number().int().positive(),
+    total: z.number().int().nonnegative(), page: z.number().int().nonnegative(),
     limit: z.number().int().nonnegative(), total_pages: z.number().int().nonnegative(),
+    paginationSource: z.literal("returned_rows").optional(),
   }),
 });
 const pagination = z.object({
@@ -89,7 +90,6 @@ export function resolveColumn(columns: DashboardViewColumn[], input: string): Da
 /** Do not pass through unrelated data when the service ignores selectors. Require usable row handles. */
 export function checkedViewData(value: unknown, options: DataOptions = {}) {
   const raw = parse("getDashboardViewData", viewData, unwrap("getDashboardViewData", value));
-  if (options.page !== undefined && raw.meta.page !== options.page) throw new Error("The service returned a different data page than requested.");
   const ids = options.rowIds && new Set(options.rowIds.map(s => s.trim()));
   const keys = options.columnKeys && new Set(options.columnKeys.map(s => s.trim()));
   const seen = new Set<string>();
@@ -104,6 +104,29 @@ export function checkedViewData(value: unknown, options: DataOptions = {}) {
     if (ids && !ids.has(rowId)) throw new Error("The dashboard returned a row outside the requested rowIds.");
     if (keys && Object.keys(record).some(k => k !== "root_index_value" && !keys.has(k))) {
       throw new Error("The dashboard returned data outside the requested columnKeys.");
+    }
+  }
+  // For an empty match, and for an unpaginated cache bypass, FuseBase reports zeros even
+  // when returning rows. Validate the entire response above before taking a local page.
+  const { page, total, total_pages } = raw.meta;
+  if (page === 0) {
+    if (total !== 0 || total_pages !== 0 || (raw.data.length && options.cacheStrategy !== "bypass")) {
+      throw new Error("Dashboards returned inconsistent pagination. Use cacheStrategy='reset' and retry the read.");
+    }
+    const requested = options.page ?? 1;
+    const limit = options.limit ?? (raw.meta.limit || 200);
+    const start = (requested - 1) * limit;
+    const size = raw.data.length;
+    raw.data = raw.data.slice(start, start + limit);
+    raw.meta = {
+      ...raw.meta, page: requested, total: size, limit, total_pages: Math.ceil(size / limit),
+      paginationSource: "returned_rows",
+    };
+  } else {
+    if (options.page !== undefined && page !== options.page) throw new Error("The service returned a different data page than requested.");
+    if ((options.limit !== undefined && raw.data.length > options.limit)
+      || (raw.meta.limit > 0 && raw.data.length > raw.meta.limit)) {
+      throw new Error("The dashboard returned more rows than requested. Use cacheStrategy='reset' and retry the read.");
     }
   }
   return raw;

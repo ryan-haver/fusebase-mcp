@@ -56,6 +56,18 @@ describe("web page listing integrity", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("normalizes only valid decimal recent-note counts and preserves the requested scope", async () => {
+    const notes = [{ globalId: "page", workspaceId: "ws" }];
+    for (const count of ["29", 29]) {
+      await expect(fixture({ notes, count }).client.getRecentPages("ws")).resolves.toEqual({ notes, count: 29 });
+    }
+    await expect(fixture({ notes: [], count: "0" }).client.getRecentPages("ws")).resolves.toEqual({ notes: [], count: 0 });
+    await expect(fixture({ notes, count: "1" }).client.getRecentPages("other")).rejects.toThrow(/workspace/);
+    for (const count of ["", " 2", "1.5", "-1", "2e5", "9007199254740993", "0", true, null]) {
+      await expect(fixture({ notes, count }).client.getRecentPages("ws")).rejects.toThrow(/Invalid recent/);
+    }
+  });
+
   it("rejects a page for the wrong target and a web workspace for another organization", async () => {
     const page = { globalId: "other", workspaceId: "ws" };
     await expect(fixture(page).client.getPage("ws", "requested")).rejects.toThrow(/different page/);

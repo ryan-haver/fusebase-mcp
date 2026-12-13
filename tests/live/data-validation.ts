@@ -17,10 +17,9 @@ import { confirmNotFound } from "./lib/harness.js";
  * errors for any other reason fails the suite. At the end, every registered tool must have been
  * either exercised or explicitly skipped.
  *
- * Entities the suite needs are created during the run and cleaned up afterwards. Known leak:
- * on first run only, the sandbox isolated SQL store 'qa-val-store' (reused on
- * later runs). Portal invite / magic-link checks send real email and only run when
- * FUSEBASE_TEST_SEND_EMAIL=1 and FUSEBASE_TEST_INVITE_EMAIL are set.
+ * Workspace fixtures are created for the run and cleaned up afterwards. Store provisioning,
+ * client-facing publication and issuing a temporary organization token require separate
+ * opt-ins. The portal email lifecycle runs only in its own focused stage.
  */
 
 import type { Client } from "@modelcontextprotocol/client";
@@ -374,7 +373,10 @@ async function runAllSuites(client: Client, targetWsId: string) {
   ok("get_workspace_detail", "Validated workspace detail properties");
 
   const wsEmails = await callTool(client, "get_workspace_emails", { workspaceId: targetWsId });
-  assertJson(wsEmails, "get_workspace_emails");
+  for (const address of Array.isArray(wsEmails) ? wsEmails : [wsEmails]) {
+    assertString(address.workspaceId, "get_workspace_emails.workspaceId");
+    assert(typeof address.notesEmail === "string" && address.notesEmail.includes("@"), "Expected workspace routing address");
+  }
   ok("get_workspace_emails", "Validated routing email schema");
 
   const wsMembersV1 = await callTool(client, "get_workspace_members_v1", { workspaceId: targetWsId });
@@ -415,7 +417,9 @@ async function runAllSuites(client: Client, targetWsId: string) {
   ok("get_org_limits", "Validated quota and limits structure");
 
   const orgPerms = await callTool(client, "get_org_permissions");
-  assertJson(orgPerms, "get_org_permissions");
+  assertArray(orgPerms.workspaceMembers, "get_org_permissions.workspaceMembers");
+  assertJson(orgPerms.permissions, "get_org_permissions.permissions");
+  assert(!Object.hasOwn(orgPerms, "invites"), "Permissions must exclude private invitations");
   ok("get_org_permissions", "Validated RBAC permission definitions");
 
   const orgUsage = await callTool(client, "get_org_usage");
@@ -518,6 +522,8 @@ async function runAllSuites(client: Client, targetWsId: string) {
     const recentPagesData = await callTool(client, "get_recent_pages", { workspaceId: targetWsId });
     assertObject(recentPagesData, "get_recent_pages response");
     assertArray(recentPagesData.pages, "recentPagesData.pages");
+    assertNumber(recentPagesData.count, "recentPagesData.count");
+    assert(recentPagesData.count >= recentPagesData.pages.length, "Recent page total should cover this batch");
     ok("get_recent_pages", `Verified recent pages array (${recentPagesData.pages.length} items)`);
 
     const recentUpdated = await callTool(client, "get_recently_updated_notes");
@@ -663,13 +669,20 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
     const testTags = ["qa-audit-test", "val-tag-2"];
     const tagUpdateRes = await callTool(client, "update_page_tags", { workspaceId: targetWsId, pageId: tagPageId, tags: testTags });
-    assertIncludes(tagUpdateRes, `Tags updated on page ${tagPageId}`, "update_page_tags response");
+    assertObject(tagUpdateRes, "update_page_tags response");
+    assertEqual(tagUpdateRes.pageId, tagPageId, "tagged page ID");
+    assertEqual(tagUpdateRes.mode, "replace", "tag replacement mode");
+    assertArray(tagUpdateRes.added, "added tags", testTags.length);
+    assertArray(tagUpdateRes.removed, "removed tags");
+    assertEqual(tagUpdateRes.removed.length, 0, "tags removed from a new page");
+    for (const tag of testTags) assert(tagUpdateRes.added.includes(tag), "receipt includes the added tag");
     ok("update_page_tags", "Updated page tags");
 
     await verifyWrite("update_page_tags", `page ${tagPageId} carries tags ${testTags.join(", ")}`, async () => {
       const noteTags = await callTool(client, "get_note_tags", { workspaceId: targetWsId, pageId: tagPageId });
-      assertJson(noteTags, "get_note_tags");
-      for (const tag of testTags) assertIncludes(JSON.stringify(noteTags), tag, `get_note_tags contains applied tag '${tag}'`);
+      assertArray(noteTags, "get_note_tags", testTags.length);
+      assertEqual(noteTags.length, testTags.length, "exact tag count on a new page");
+      for (const tag of testTags) assert(noteTags.includes(tag), "stored tags include the applied tag");
     });
     ok("get_note_tags", "Verified page tags round-trip");
 
@@ -733,7 +746,13 @@ async function runAllSuites(client: Client, targetWsId: string) {
   ok("fusebase_poll_mentions", "Polled mention notifications");
 
   const mentionEntities = await callTool(client, "get_mention_entities", { workspaceId: targetWsId });
-  assertJson(mentionEntities, "get_mention_entities");
+  if (Array.isArray(mentionEntities)) {
+    assertArray(mentionEntities, "get_mention_entities");
+  } else {
+    for (const key of ["members", "folders", "workspaces"] as const) {
+      assertArray(mentionEntities[key], "get_mention_entities." + key);
+    }
+  }
   ok("get_mention_entities", "Validated mentionable entities list");
 
   const commentPageTitle = `Comment Lifecycle Test Page ${Date.now()}`;
@@ -818,7 +837,14 @@ async function runAllSuites(client: Client, targetWsId: string) {
   ok("get_task_count", taskCount);
 
   const taskUsage = await callTool(client, "get_task_usage", { workspaceId: targetWsId });
-  assertJson(taskUsage, "get_task_usage");
+  for (const key of ["deadlineDates", "reminders"] as const) {
+    const quota = taskUsage[key];
+    if (!Array.isArray(quota)) {
+      assertNumber(quota.count, "get_task_usage." + key + ".count");
+      assertBoolean(quota.reached, "get_task_usage." + key + ".reached");
+      if (quota.limit !== null) assertNumber(quota.limit, "get_task_usage." + key + ".limit");
+    }
+  }
   ok("get_task_usage", "Validated task metrics and quotas");
 
   const taskSummary = await callTool(client, "get_tasks_workspace_summary");
@@ -1392,50 +1418,54 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assertArray(portalClients, "list_portal_clients");
       ok("list_portal_clients", `Queried portal client accounts (${portalClients.length} clients)`);
 
-      const pubTestTitle = `Portal Publish Test ${Date.now()}`;
-      const pubTestPage = await callTool(client, "create_page", {
-        workspaceId: targetWsId,
-        title: pubTestTitle,
-        markdown: "# Portal Publishing",
-      });
-      assertObject(pubTestPage, "create_page (portal page)");
-      const pubTestPageId = pubTestPage.id;
-      assertString(pubTestPageId, "pubTestPageId");
-      try {
-        await verifyWrite("create_page", `portal test page ${pubTestPageId} has its title and heading`, () =>
-          expectPage(client, targetWsId, pubTestPageId, pubTestTitle, ["Portal Publishing"]),
-        );
-        const pubRes = await callTool(client, "publish_page_to_portal", { workspaceId: targetWsId, pageId: pubTestPageId, publish: true });
-        assertIncludes(pubRes, "published to", "publish_page_to_portal response");
-        await verifyWrite("publish_page_to_portal", `page ${pubTestPageId} reads back with isPortalShare: true`, async () => {
-          const meta = await callTool(client, "get_page", { workspaceId: targetWsId, pageId: pubTestPageId });
-          assertObject(meta, "get_page (portal page)");
-          assertEqual(meta.isPortalShare, true, "get_page.isPortalShare");
+      if (process.env.FUSEBASE_TEST_PUBLISH_PORTAL !== "1") {
+        skipAll(["publish_page_to_portal", "get_portal_pages", "list_portal_blocks", "get_portal_block"],
+          "Needs a published QA page on the existing client portal. Opt in with FUSEBASE_TEST_PUBLISH_PORTAL=1.");
+      } else {
+        const pubTestTitle = `Portal Publish Test ${Date.now()}`;
+        const pubTestPage = await callTool(client, "create_page", {
+          workspaceId: targetWsId,
+          title: pubTestTitle,
+          markdown: "# Portal Publishing",
         });
-        ok("publish_page_to_portal", "Published page to client portal");
+        assertObject(pubTestPage, "create_page (portal page)");
+        const pubTestPageId = pubTestPage.id;
+        assertString(pubTestPageId, "pubTestPageId");
+        try {
+          await verifyWrite("create_page", `portal test page ${pubTestPageId} has its title and heading`, () =>
+            expectPage(client, targetWsId, pubTestPageId, pubTestTitle, ["Portal Publishing"]),
+          );
+          const pubRes = await callTool(client, "publish_page_to_portal", { workspaceId: targetWsId, pageId: pubTestPageId, publish: true });
+          assertIncludes(pubRes, "published to", "publish_page_to_portal response");
+          await verifyWrite("publish_page_to_portal", `page ${pubTestPageId} reads back with isPortalShare: true`, async () => {
+            const meta = await callTool(client, "get_page", { workspaceId: targetWsId, pageId: pubTestPageId });
+            assertObject(meta, "get_page (portal page)");
+            assertEqual(meta.isPortalShare, true, "get_page.isPortalShare");
+          });
+          ok("publish_page_to_portal", "Published page to client portal");
 
-        const portalPages = await callTool(client, "get_portal_pages", { workspaceId: targetWsId, noteId: pubTestPageId });
-        assertJson(portalPages, "get_portal_pages");
-        ok("get_portal_pages", "Verified published portal pages response");
+          const portalPages = await callTool(client, "get_portal_pages", { workspaceId: targetWsId, noteId: pubTestPageId });
+          assertJson(portalPages, "get_portal_pages");
+          ok("get_portal_pages", "Verified published portal pages response");
 
-        // Only inspect the published QA page. Never open unrelated portal blocks.
-        const page = portalPages.find(p => p.noteId === pubTestPageId && typeof p.pageId === "string");
-        if (page) {
-          const args = { portalId, pageId: page.pageId };
-          const listing = await optional("list_portal_blocks", GATE_UNAVAILABLE,
-            () => callTool(client, "list_portal_blocks", args));
-          const block = listing?.value.blocks[0];
-          if (block) {
-            assertString(block.blockId, "portal block id");
-            const detail = await callTool(client, "get_portal_block", { ...args, blockId: block.blockId });
-            assertEqual(detail.blockId, block.blockId, "get_portal_block identity");
-            assertBoolean(detail.draftOnly, "get_portal_block draft state");
-          } else skip("get_portal_block", "no readable blocks on the sandbox QA page");
-        } else skipAll(["list_portal_blocks", "get_portal_block"], "QA page did not expose a portal page ID");
-      } finally {
-        await cleanup(`delete page ${pubTestPageId}`, () => callTool(client, "delete_page", { workspaceId: targetWsId, pageId: pubTestPageId }));
+          // Only inspect the published QA page. Never open unrelated portal blocks.
+          const page = portalPages.find(p => p.noteId === pubTestPageId && typeof p.pageId === "string");
+          if (page) {
+            const args = { portalId, pageId: page.pageId };
+            const listing = await optional("list_portal_blocks", GATE_UNAVAILABLE,
+              () => callTool(client, "list_portal_blocks", args));
+            const block = listing?.value.blocks[0];
+            if (block) {
+              assertString(block.blockId, "portal block id");
+              const detail = await callTool(client, "get_portal_block", { ...args, blockId: block.blockId });
+              assertEqual(detail.blockId, block.blockId, "get_portal_block identity");
+              assertBoolean(detail.draftOnly, "get_portal_block draft state");
+            } else skip("get_portal_block", "no readable blocks on the sandbox QA page");
+          } else skipAll(["list_portal_blocks", "get_portal_block"], "QA page did not expose a portal page ID");
+        } finally {
+          await cleanup(`delete page ${pubTestPageId}`, () => callTool(client, "delete_page", { workspaceId: targetWsId, pageId: pubTestPageId }));
+        }
       }
-
       skipAll(["create_portal_magic_link", "invite_portal_client"], "Run the explicit Portal email lifecycle stage; it creates and cleans up a disposable workspace, portal, membership and links");
     }
   }
@@ -2106,48 +2136,53 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertJson(health, "exact Gate health call");
     ok("fusebase_discover_operations", "Both gateway catalogs, schemas, guidance and strict argument dispatch verified");
 
-    // The create response contains the one-time secret: never log it.
-    const tokenName = `E2E QA Probe Token ${Date.now()}`;
-    const createTokenRes = await callTool(client, "fusebase_token_create", {
-      name: tokenName,
-      scopes: [{ scope_type: "org", scope_id: orgId }],
-      permissions: ["notes.read"],
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    });
-    assert(createTokenRes !== null && typeof createTokenRes === "object", "fusebase_token_create should return a JSON object");
-    // Live shape: { ok, opId, data: { success, data: { global_id, token (secret), ... } } }
-    const tokenId = createTokenRes?.data?.data?.global_id;
-    assertString(tokenId, "fusebase_token_create token id");
-    ok("fusebase_token_create", `Created scoped token ${tokenId} (secret not logged)`);
-
-    let tokenRevoked = false;
-    try {
-      // Token payloads are never echoed in failure messages, in case one carries a secret.
-      await verifyWrite("fusebase_token_create", `token ${tokenId} reads back with its name and the notes.read permission`, async () => {
-        const getTokenRes = await callTool(client, "fusebase_token_get", { tokenId });
-        assertJson(getTokenRes, "fusebase_token_get");
-        const text = JSON.stringify(getTokenRes);
-        assert(text.includes(tokenId), "fusebase_token_get should reference the created token id");
-        assert(text.includes(tokenName), "fusebase_token_get should show the created token's name");
-        assert(text.includes("notes.read"), "fusebase_token_get should show the notes.read permission");
+    if (process.env.FUSEBASE_TEST_ISSUE_TOKEN !== "1") {
+      skipAll(["fusebase_token_create", "fusebase_token_get", "fusebase_token_revoke"],
+        "Needs a new organization token. Opt in with FUSEBASE_TEST_ISSUE_TOKEN=1.");
+    } else {
+      // The create response contains the one-time secret: never log it.
+      const tokenName = `E2E QA Probe Token ${Date.now()}`;
+      const createTokenRes = await callTool(client, "fusebase_token_create", {
+        name: tokenName,
+        scopes: [{ scope_type: "org", scope_id: orgId }],
+        permissions: ["notes.read"],
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       });
-      ok("fusebase_token_get", "Looked up created token");
+      assert(createTokenRes !== null && typeof createTokenRes === "object", "fusebase_token_create should return a JSON object");
+      // Live shape: { ok, opId, data: { success, data: { global_id, token (secret), ... } } }
+      const tokenId = createTokenRes?.data?.data?.global_id;
+      assertString(tokenId, "fusebase_token_create token id");
+      ok("fusebase_token_create", `Created scoped token ${tokenId} (secret not logged)`);
 
-      const revokeRes = await callTool(client, "fusebase_token_revoke", { tokenId });
-      assertJson(revokeRes, "fusebase_token_revoke");
-      tokenRevoked = true;
-      await verifyWrite("fusebase_token_revoke", `token ${tokenId} reads back as revoked (or not found)`, async () => {
-        const res = await readUnlessGone(() => callTool(client, "fusebase_token_get", { tokenId }));
-        if (res.gone) return;
-        const text = JSON.stringify(res.value);
-        assert(
-          /"(revoked_at|revokedAt)"\s*:\s*"[^"]+"|"(revoked|is_revoked|isRevoked)"\s*:\s*true|"status"\s*:\s*"revoked"|"(is_active|isActive|active)"\s*:\s*false/i.test(text),
-          "fusebase_token_get should show the token as revoked (revoked_at / revoked / status / is_active field)",
-        );
-      });
-      ok("fusebase_token_revoke", "Revoked created token");
-    } finally {
-      if (!tokenRevoked) await cleanup(`revoke token ${tokenId}`, () => callTool(client, "fusebase_token_revoke", { tokenId }));
+      let tokenRevoked = false;
+      try {
+        // Token payloads are never echoed in failure messages, in case one carries a secret.
+        await verifyWrite("fusebase_token_create", `token ${tokenId} reads back with its name and the notes.read permission`, async () => {
+          const getTokenRes = await callTool(client, "fusebase_token_get", { tokenId });
+          assertJson(getTokenRes, "fusebase_token_get");
+          const text = JSON.stringify(getTokenRes);
+          assert(text.includes(tokenId), "fusebase_token_get should reference the created token id");
+          assert(text.includes(tokenName), "fusebase_token_get should show the created token's name");
+          assert(text.includes("notes.read"), "fusebase_token_get should show the notes.read permission");
+        });
+        ok("fusebase_token_get", "Looked up created token");
+
+        const revokeRes = await callTool(client, "fusebase_token_revoke", { tokenId });
+        assertJson(revokeRes, "fusebase_token_revoke");
+        tokenRevoked = true;
+        await verifyWrite("fusebase_token_revoke", `token ${tokenId} reads back as revoked (or not found)`, async () => {
+          const res = await readUnlessGone(() => callTool(client, "fusebase_token_get", { tokenId }));
+          if (res.gone) return;
+          const text = JSON.stringify(res.value);
+          assert(
+            /"(revoked_at|revokedAt)"\s*:\s*"[^"]+"|"(revoked|is_revoked|isRevoked)"\s*:\s*true|"status"\s*:\s*"revoked"|"(is_active|isActive|active)"\s*:\s*false/i.test(text),
+            "fusebase_token_get should show the token as revoked (revoked_at / revoked / status / is_active field)",
+          );
+        });
+        ok("fusebase_token_revoke", "Revoked created token");
+      } finally {
+        if (!tokenRevoked) await cleanup(`revoke token ${tokenId}`, () => callTool(client, "fusebase_token_revoke", { tokenId }));
+      }
     }
 
     const directRes = await callTool(client, "fusebase_direct_tool_call", { opId: "listIsolatedStores", args: { orgId }, target: "gate" });

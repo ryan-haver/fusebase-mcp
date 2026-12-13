@@ -18,7 +18,7 @@
 
 import { journalMutation } from "./lib/fixture-journal.js";
 import { ExpectedRestriction, requireAuthRejection } from "./lib/restriction.js";
-import { FusebaseClient } from "../../src/client.js";
+import { AutomationSessionRequiredError, FusebaseClient } from "../../src/client.js";
 import { FusebaseGateBridge, gatePayload } from "../../src/gate-bridge.js";
 import { loadEncryptedCookie } from "../../src/crypto.js";
 import { resolveTokens } from "../../src/config.js";
@@ -258,9 +258,15 @@ async function main() {
       return Boolean(auth.token && auth.projectId);
     });
     await measure(apRow, "token", async () => {
-      const auth = await tokenClient.ensureAutomationAuth();
-      if (!auth.token && !auth.projectId && tokenClient.getCookie() === "") throw new ExpectedRestriction("Automation cookie precondition rejected");
-      return Boolean(auth.token && auth.projectId);
+      try {
+        await tokenClient.ensureAutomationAuth();
+        return true;
+      } catch (error) {
+        if (error instanceof AutomationSessionRequiredError && !tokenClient.getCookie()) {
+          throw new ExpectedRestriction("Automation cookie precondition rejected");
+        }
+        throw error;
+      }
     }, "restricted");
   } catch (error) { cleanupFailures.push(error); } finally {
     console.log("\n--- Cleanup ---");

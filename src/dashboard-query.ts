@@ -19,7 +19,7 @@ const condition = z.strictObject({ key, operator, value, payload }).superRefine(
 });
 const keys = z.array(key).min(1).max(100).refine(items => new Set(items).size === items.length, "Remove duplicate IDs or keys.");
 const query = z.object({
-  rowIds: keys.optional().describe("Only return these row UUIDs (1–100). Use rowUuid from a previous result."),
+  rowIds: keys.optional().describe("Only these row IDs (1–100). Use rowUuid from a previous read. Supply rowIds or filters separately."),
   columnKeys: keys.optional().describe("Only return these column keys (1–100) from get_database_schema."),
   filters: z.strictObject({
     logic: z.enum(["AND", "OR"]).default("AND"),
@@ -30,7 +30,7 @@ const query = z.object({
   page: z.number().int().positive().optional().describe("Page number, starting at 1"),
   limit: z.number().int().positive().optional().describe("Rows per page. Omit for the service default."),
   cacheStrategy: z.enum(["use", "bypass", "reset"]).optional()
-    .describe("Use cached results, bypass for a fresh read or reset the cache. Prefer reset on Clients dashboards."),
+    .describe("Use cached results, bypass for fresh rows without filters or sorting, or reset for a fresh filtered, sorted or paginated read."),
 });
 
 export const dataFields = query.shape;
@@ -38,19 +38,28 @@ export type DataOptions = z.infer<typeof query>;
 
 export function dataQuery(options?: DataOptions) {
   const { rowIds, columnKeys, filters, sort, page, limit, cacheStrategy } = query.parse(options ?? {});
+  // Both FuseBase routes silently ignore filters with exact IDs and bypass skips sorting
+  // and filters. Reject those requests instead of returning records the caller excluded.
+  if (rowIds && filters) throw new Error("Use rowIds or filters separately. FuseBase ignores filters when rowIds are present.");
+  if (cacheStrategy === "bypass" && (filters || sort)) {
+    throw new Error("FuseBase bypass skips filters and sort. Use cacheStrategy='reset' for fresh filtered or sorted results.");
+  }
+  if (rowIds?.some(id => id.includes(","))) throw new Error("Supply one row ID per array entry without commas.");
   return {
     exclude_async_items: true,
     ...(page !== undefined ? { page } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(cacheStrategy ? { cacheStrategy } : {}),
-    ...(rowIds ? { root_index_values: rowIds } : {}),
+    // The gateway requires an array, but the service parses a single comma-separated value.
+    // Repeated row-ID parameters silently return the whole view. Column keys do repeat.
+    ...(rowIds ? { root_index_values: [rowIds.join(",")] } : {}),
     ...(columnKeys ? { item_keys: columnKeys } : {}),
     ...(filters ? { filters: JSON.stringify(filters) } : {}),
     ...(sort ? { sort: JSON.stringify(sort) } : {}),
   };
 }
 
-/** Match the web SDK's form encoding of primitive arrays with repeated parameter names. */
+/** Serialize the same selectors for the web proxy and the Dashboards gateway. */
 export function dataParams(options?: DataOptions) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(dataQuery(options))) {

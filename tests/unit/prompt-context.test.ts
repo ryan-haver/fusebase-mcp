@@ -72,7 +72,7 @@ describe("prompt workspace context", () => {
 
   it("audit-page-governance lists workspace tags", async () => {
     const text = await promptText(
-      { getPageContent: async () => "<p>x</p>", getTags: async () => ({ workspaceId: "ws1", tags: ["roadmap", "q3"] }) },
+      { getPageContent: async () => "<p>x</p>", getTags: async () => ({ workspaceId: "ws1", tags: ["roadmap", { tag: "q3", id: 12 }] }) },
       "audit-page-governance",
       { workspaceId: "ws1", pageId: "pg1" },
     );

@@ -49,6 +49,7 @@ import {
   readViewRepresentations,
 } from "./lib/harness.js";
 import type { Client } from "@modelcontextprotocol/client";
+import { defaultView } from "../../src/dashboard-selection.js";
 
 /** Gate isolated stores not provisioned / not enabled for this org. */
 const ISOLATED_STORES_UNAVAILABLE =
@@ -576,6 +577,31 @@ async function main() {
       console.log(`✅ 4 rows ingested and read back (${gridData.data.length} grid rows)`);
     });
 
+    // Repeated row-ID parameters, unlike repeated column keys, can return the whole view.
+    const selectedIds = batchRes.createdRowIds.slice(0, 2);
+    const selection = {
+      dashboardId: primaryDashId, viewId: primaryViewId, rowIds: selectedIds, columnKeys: [colTextKey, colNumKey],
+      cacheStrategy: "bypass", resolveNames: false, limit: 1,
+    };
+    const first = await callTool(client, "get_database_rows", selection);
+    assertEqual(first.nextPage, 2, "second page for a two-row read");
+    const second = await callTool(client, "get_database_rows", { ...selection, page: first.nextPage });
+    assertEqual(second.nextPage, null, "last selected page");
+    const selected = [...first.rows, ...second.rows];
+    assertEqual(selected.length, 2, "selected row count");
+    for (const row of selected) {
+      assert(selectedIds.includes(row.rowUuid), "selected ID belongs to request");
+      assertEqual(Object.keys(row.cells).length, 2, "exact selected column count");
+      assertEqual(row.cells[colTextKey], batchRowValues[batchRes.createdRowIds.indexOf(row.rowUuid)]["Account Name"], "selected name");
+    }
+    assertEqual(new Set(selected.map(row => row.rowUuid)).size, 2, "selected rows across pages");
+    const empty = await callTool(client, "get_database_rows", {
+      dashboardId: primaryDashId, viewId: primaryViewId, cacheStrategy: "reset", resolveNames: false,
+      filters: { logic: "AND", conditions: [{ key: colTextKey, operator: "is", value: "No matching QA account" }] },
+    });
+    assertEqual(empty.rows.length, 0, "filtered empty page");
+    assertEqual(empty.nextPage, null, "empty page has no continuation");
+
     // ─── 7. Cell mutations & row reordering ─────────────────────────
     phase("7. Cell mutations & row reordering");
     const updateByNameVal = "CyberVanguard Technologies Global";
@@ -900,8 +926,7 @@ async function main() {
       assert(clonedDbId !== primaryDbId, "clone must be a new database");
       assertArray(clone?.dashboards, "clone dashboards", 1);
       const cloneDashId: string = clone.dashboards[0].global_id;
-      const cloneViewId: string | undefined = clone.dashboards[0].views?.[0]?.global_id
-        ?? (await readViews(client, cloneDashId))[0]?.global_id;
+      const cloneViewId = defaultView(await readViews(client, cloneDashId))?.global_id;
       assertString(cloneViewId, "clone view id");
       const cloneSchema = await readSchema(client, cloneDashId, cloneViewId);
       const cloneNames = cloneSchema.map((c) => c.name);
@@ -909,12 +934,26 @@ async function main() {
         assert(cloneNames.includes(name), `clone schema should contain column '${name}', got: ${cloneNames.join(", ")}`);
       }
       const cloneRows = await readRows(client, cloneDashId, cloneViewId);
-      for (const name of [updateByNameVal, ...batchRowValues.map((v) => v["Account Name"])]) {
-        assert(
-          cloneRows.some((r) => r.namedCells?.["Account Name"] === name),
-          `clone should hold the copied row '${name}'`,
-        );
+      // Import can add another column with the same header. In that case get_database_rows
+      // preserves each raw key in namedCells instead of silently losing one of the values.
+      const accountKeys = cloneSchema.filter(column => column.name === "Account Name").map(column => column.key);
+      assertArray(accountKeys, "cloned Account Name column keys", 1);
+      const revenueKeys = cloneSchema.filter(column => column.name === "Annual Revenue").map(column => column.key);
+      assertArray(revenueKeys, "cloned Annual Revenue column keys", 1);
+      const expected = [updateByNameVal, ...batchRowValues.map(v => v["Account Name"]), "Omega Defense Systems"];
+      const matchedRows = new Set<string>();
+      for (const name of expected) {
+        const matches = cloneRows.flatMap(row => accountKeys.filter(key => row.cells[key] === name).map(key => ({ row, key })));
+        assertEqual(matches.length, 1, `copies of '${name}' in clone`);
+        const { row, key } = matches[0];
+        matchedRows.add(row.rowUuid);
+        const label = accountKeys.length === 1 ? "Account Name" : key;
+        assertEqual(row.namedCells?.[label], name, "cloned account by unambiguous name or key");
+        if (name === "Omega Defense Systems") {
+          assert(revenueKeys.some(k => isSameNumber(row.cells[k], 3400000)), "cloned import should preserve revenue");
+        }
       }
+      assertEqual(matchedRows.size, expected.length, "distinct rows in clone for all seeded and imported accounts");
     }, { timeoutMs: 60_000, intervalMs: 3000 });
     console.log(`✅ CSV export/import and duplicate_database (${clonedDbId}) verified`);
 

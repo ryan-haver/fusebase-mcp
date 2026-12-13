@@ -18,7 +18,7 @@ const view = {
   schema: { items: [{ key: "name", name: "Title", hidden: true }, { key: "cost", name: "Amount", metadata: { custom: "keep" } }] },
 };
 const temporary = {
-  rowIds: ["r1", "r2"], columnKeys: ["name", "cost"], page: 1, limit: 1, cacheStrategy: "reset",
+  columnKeys: ["name", "cost"], page: 1, limit: 1, cacheStrategy: "reset",
   filters: { conditions: [{ key: "cost", operator: "greater_than_or_equal", value: 0 }] },
   sort: { by: "cost", order: "DESC" },
 };
@@ -52,7 +52,7 @@ async function web(failFilter = false) {
 }
 
 describe("targeted row reads", () => {
-  it("sends the official token selectors and a JSON filter without needing a view mutation", async () => {
+  it("sends the official token column keys and a JSON filter without a view mutation", async () => {
     const { call, run } = await token();
     call.mockResolvedValueOnce(data);
     const result = await run("get_database_rows", { ...ids, ...temporary, resolveNames: false });
@@ -60,7 +60,7 @@ describe("targeted row reads", () => {
     expect(JSON.parse(result.text)).toMatchObject({ rows: [{ rowUuid: "r1", cells: { cost: 0 } }], nextPage: 2 });
     expect(call).toHaveBeenCalledExactlyOnceWith("getDashboardViewData", {
       ...ids, exclude_async_items: true, page: 1, limit: 1, cacheStrategy: "reset",
-      root_index_values: ["r1", "r2"], item_keys: ["name", "cost"],
+      item_keys: ["name", "cost"],
       filters: JSON.stringify(filters), sort: JSON.stringify(temporary.sort),
     }, "dashboards", { applyDefaults: false });
   });
@@ -72,15 +72,32 @@ describe("targeted row reads", () => {
     expect(result.isError, result.text).toBe(false);
     const { searchParams } = calls[0].url;
     expect(searchParams.getAll("item_keys")).toEqual(["name", "cost"]);
-    expect(searchParams.getAll("root_index_values")).toEqual(["r1", "r2"]);
+    expect(searchParams.has("root_index_values")).toBe(false);
     expect(JSON.parse(searchParams.get("filters")!)).toEqual({ logic: "OR", conditions });
     expect(JSON.parse(searchParams.get("sort")!)).toEqual(temporary.sort);
     expect(calls).toHaveLength(1);
   });
 
+  it("encodes row IDs once on the web and as a one-element array on the gateway", async () => {
+    const args = { ...ids, rowIds: ["r1", "r2"], columnKeys: ["name", "cost"] };
+    const { calls, run } = await web();
+    expect((await run("get_database_data", args)).isError).toBe(false);
+    expect(calls[0].url.searchParams.getAll("root_index_values")).toEqual(["r1,r2"]);
+    expect(calls[0].url.searchParams.getAll("item_keys")).toEqual(["name", "cost"]);
+    await session?.close();
+    const gateway = await token();
+    gateway.call.mockResolvedValueOnce(data);
+    expect((await gateway.run("get_database_data", args)).isError).toBe(false);
+    expect(gateway.call).toHaveBeenCalledExactlyOnceWith("getDashboardViewData", {
+      ...ids, exclude_async_items: true, root_index_values: ["r1,r2"], item_keys: ["name", "cost"],
+    }, "dashboards", { applyDefaults: false });
+  });
+
   it("rejects empty selectors, duplicate IDs and invalid filters before a remote read", async () => {
     const { call, run } = await token();
     for (const arg of [
+      { rowIds: ["r1,r2"] }, { rowIds: ["r1"], filters },
+      { cacheStrategy: "bypass", sort: temporary.sort }, { cacheStrategy: "bypass", filters },
       { rowIds: [] }, { columnKeys: ["name", "name"] }, { rowIds: [" "] },
       ...[{ operator: "eq", value: 5 }, { operator: "is" }, { operator: "empty", value: 0 },
         { operator: "has_any_of", value: "x" }, { op: "is", value: true }]

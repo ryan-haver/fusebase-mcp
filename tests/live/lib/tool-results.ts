@@ -56,7 +56,11 @@ interface Results {
   create_interactive_app_page: { id: string; contentWritten: boolean };
   move_page: Success & Result<FusebaseClient["movePageAndResolve"]>;
   list_folders: ListedFolder[];
-  get_tags: Fields[] | { tags: Fields[] };
+  get_workspace_emails: Result<FusebaseClient["getWorkspaceEmails"]>;
+  get_mention_entities: Result<FusebaseClient["getMentionEntities"]>;
+  get_task_usage: Result<FusebaseClient["getTaskUsage"]>;
+  get_org_permissions: Result<FusebaseClient["getOrgPermissions"]>;
+  get_tags: string[] | Result<FusebaseClient["getTags"]>;
   get_page_attachments: { id: string; name: string }[];
   get_comment_threads: Thread[];
   list_task_lists: FusebaseTaskListsResponse;

@@ -75,7 +75,8 @@ op run --account <your-account>.1password.com --env-file=.env -- npx tsx scripts
   workspace". They create real content there and delete it again.
 - Secrets come from 1Password (see [1PASSWORD.md](1PASSWORD.md)). Run everything under one `op run`.
 - The full live suites require a dedicated, unfiltered local sandbox and access to workstation-only
-  tools. Run `npm run build` before `npm run test:live` or any individual live suite. The harness
+  tools. Run `npm run guides:fetch` once to populate the local help articles used by the guide
+  resource and search checks. Run `npm run build` before `npm run test:live` or any individual live suite. The harness
   checks `fusebase://status` for a matching version and compatible policy before creating fixtures.
   For focused tests compatible with the HTTP policy, use `FUSEBASE_MCP_URL` and `MCP_AUTH_TOKEN`.
   Keep the default restrictions on shared HTTP servers.
@@ -117,6 +118,8 @@ Some checks need additional fixtures or explicit opt-ins:
 | Variable | Scope |
 | --- | --- |
 | `FUSEBASE_TEST_AUTOMATIONS=read-only` | Keep organization-wide ActivePieces checks read-only during standard runs. The runner reports skipped fixture and execution checks. The focused automation stage requires write access. |
+| `FUSEBASE_TEST_PUBLISH_PORTAL=1` | Temporarily publish a new QA page to the existing sandbox portal, check its portal records and blocks, then delete the page. Only enable this on a designated test portal. |
+| `FUSEBASE_TEST_ISSUE_TOKEN=1` | Issue a one-hour organization token with `notes.read`, verify its metadata, revoke it and confirm revocation. Otherwise, token listing, catalog and identity checks still run. |
 | `FUSEBASE_TEST_CREATE_SQL_STORE=1` | Create the reusable `qa-val-store` if absent. Tests use only its `dev` stage and delete each run's rows; the store and migration table persist. |
 | `FUSEBASE_TEST_SEND_EMAIL=1`, `FUSEBASE_TEST_INVITE_EMAIL`, and `FUSEBASE_TEST_CLIENT_FULL_ACCESS=true|false` | Permit portal invitation/link tests using the designated client address and explicit access scope. These can change membership; API success does not verify email delivery or link activation. |
 | `FUSEBASE_TEST_ACCOUNT_PREFERENCES=1` | Flip and restore the account-wide sidebar preference. |

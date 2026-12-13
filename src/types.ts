@@ -140,7 +140,7 @@ export interface FusebaseComment {
 
 export interface FusebaseTag {
   workspaceId: string;
-  tags: string[];
+  tags: Array<string | { tag: string; id?: number; createdAt?: number }>;
 }
 
 export interface FusebaseLabel {
@@ -235,6 +235,14 @@ export interface FusebaseMentionEntity {
   [key: string]: unknown;
 }
 
+export interface FusebaseMentionDirectory {
+  owner?: Record<string, unknown> | null;
+  members: Record<string, unknown>[];
+  folders: Record<string, unknown>[];
+  workspaces: Record<string, unknown>[];
+  counters?: Record<string, unknown>;
+}
+
 export interface FusebaseNavMenuItem {
   type: string;
   id: string;
@@ -256,9 +264,11 @@ export interface FusebaseActivityItem {
   [key: string]: unknown;
 }
 
+type TaskQuota = { count: number; limit: number | null; reached: boolean };
+
 export interface FusebaseTaskUsage {
-  deadlineDates: unknown[];
-  reminders: unknown[];
+  deadlineDates: TaskQuota | unknown[];
+  reminders: TaskQuota | unknown[];
   [key: string]: unknown;
 }
 
@@ -288,9 +298,10 @@ export interface FusebaseWorkspaceEmail {
 
 export interface FusebaseOrgPermissions {
   workspaceMembers: unknown[];
-  permissions: Record<string, unknown>;
-  users: Record<string, unknown>;
-  avatars: Record<string, unknown>;
+  orgMembers?: unknown[];
+  permissions: Record<string, unknown> | unknown[];
+  users: Record<string, unknown> | unknown[];
+  avatars: Record<string, unknown> | unknown[];
   usage: Record<string, unknown>;
   [key: string]: unknown;
 }

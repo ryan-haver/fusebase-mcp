@@ -876,7 +876,7 @@ export function registerDatabaseDataTools(server: McpServer, getClient: ClientPr
 
   registerAnnotatedTool(server,
     "get_database_rows",
-    "Get rows with rowUuid, cells by key and optional namedCells. Use rowIds, columnKeys, filters and sort for a smaller response. Follow nextPage until null.",
+    "Get rows with rowUuid, cells by key and optional namedCells. Duplicate labels keep their column keys in namedCells. Use rowIds, columnKeys, filters and sort for a smaller response. Follow nextPage until null.",
     {
       dashboardId: z.string().trim().min(1).describe("Dashboard (table) ID"),
       viewId: z.string().trim().min(1).describe("View ID"),

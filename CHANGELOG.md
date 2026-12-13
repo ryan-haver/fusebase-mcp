@@ -9,6 +9,12 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Rebuilt the [FuseBase MCP dashboard](https://fusebase-mcp.thefusebase.app/) around the server's own discovery responses and the recorded validation run. Compare tools with the last tagged catalog, inspect inputs and outputs, filter by client and connection, and follow links to the tested source.
 - Added a read-only option for ActivePieces during live tests. The dashboard reports skipped checks separately and distinguishes calls from successful assertions.
 
+### FuseBase compatibility
+
+- Preserve web tag details for text clients and return tag names in structured output. Support current and earlier workspace email, mention, task quota and permission responses. Organization permission reads exclude private invitations.
+- Send database row IDs in FuseBase's expected format. Reject selector combinations the service ignores, check requested fields and rows, and page unpaginated bypass results locally. Use `cacheStrategy: "reset"` for fresh filtered or sorted reads.
+- Verify negotiated capabilities, templates, prompts and tool outputs against the running server. Creating a temporary organization token and publishing a test portal each require explicit opt-in. See [Live testing](docs/TESTING.md).
+
 ### MCP v2
 
 - Moved the server and both upstream clients from SDK 1.32.2 to the split SDK 2.x packages. The server negotiates `2026-07-28` and supports earlier clients. See [MCP v2 features](docs/MCP-V2.md).
