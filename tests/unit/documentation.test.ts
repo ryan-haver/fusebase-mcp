@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import type { Nodes } from "mdast";
 import { describe, expect, it, vi } from "vitest";
 import { validateBlocks } from "../../src/content-validation.js";
 import { createFusebaseServer } from "../../src/server.js";
@@ -91,6 +93,26 @@ describe("portable clients", () => {
 });
 
 describe("operator examples", () => {
+  it("keeps relative documentation links usable in an installed npm package", () => {
+    const files = new Set<string>(JSON.parse(read("package.json")).files);
+    const missing: string[] = [];
+    for (const file of files) {
+      if (!file.endsWith(".md")) continue;
+      const base = new URL(file, "https://package.invalid/");
+      const visit = (node: Nodes) => {
+        if (node.type === "link" || node.type === "definition" || node.type === "image") {
+          const target = new URL(node.url, base);
+          if (target.origin === base.origin && !files.has(decodeURIComponent(target.pathname.slice(1)))) {
+            missing.push(file + " links to " + node.url);
+          }
+        }
+        if ("children" in node) node.children.forEach(visit);
+      };
+      visit(fromMarkdown(read(file)));
+    }
+    expect(missing).toEqual([]);
+  });
+
   it.each([
 
     { path: "docs/CONTENT.md", names: [

@@ -18,7 +18,7 @@ import { join, dirname } from 'node:path';
 import { guideFlags, guideHelp, guideHash, downloadArticle } from './guide-download.js';
 import { publicErrorMessage } from './error-redaction.js';
 import { atomicWrite } from './runtime-data.js';
-import * as cheerio from 'cheerio';
+import { guideArticle, guideLinks } from './guide-html.js';
 import TurndownService from 'turndown';
 import { guidesDir } from './guide-loader.js';
 import { parseGuideUrl } from './guide-url.js';
@@ -201,27 +201,7 @@ async function discoverLinks(): Promise<GuideLink[]> {
     for (const catUrl of CATEGORY_URLS) {
         try {
             const html = await fetchWithRetry(catUrl);
-            const $ = cheerio.load(html);
-
-            // New CLI articles also use /guides/slug/ (without a section).
-            $('a[href*="/guides/"]').each((_i, el) => {
-                const href = $(el).attr('href');
-                if (!href) return;
-
-                const parsed = parseGuideUrl(href);
-                if (!parsed) return;
-                const canonicalUrl = parsed.url;
-
-                // Skip category-level pages (they're not individual guides)
-                if (CATEGORY_URLS.some((cu) => canonicalUrl === cu || canonicalUrl === cu.replace(/\/$/, "") + "/")) return;
-                if (!allLinks.has(canonicalUrl)) {
-                    allLinks.set(canonicalUrl, {
-                        url: canonicalUrl,
-                        section: parsed.section,
-                        slug: parsed.slug,
-                    });
-                }
-            });
+            for (const link of guideLinks(html, CATEGORY_URLS)) allLinks.set(link.url, link);
 
             console.log(`  ✓ ${catUrl.split('/guides/')[1]?.replace(/\/$/, '') || catUrl} — ${allLinks.size} total links so far`);
         } catch (err) {
@@ -239,55 +219,13 @@ async function discoverLinks(): Promise<GuideLink[]> {
 // Phase 2: Content Extraction
 // ---------------------------------------------------------------------------
 
-function extractContent($: cheerio.CheerioAPI): { title: string; html: string } {
-    // BetterDocs-based FuseBase guide pages
-    const title =
-        $('.betterdocs-entry-header h1').first().text().trim() ||
-        $('h1').first().text().trim() ||
-        $('title').text().replace(/ [-–|] FuseBase.*$/i, '').trim() ||
-        'Untitled';
-
-    // Primary: BetterDocs content container
-    let contentEl = $('.betterdocs-content');
-
-    if (contentEl.length === 0) {
-        // Fallback: try other common selectors
-        for (const sel of ['.entry-content', '.post-content', 'article', 'main'] as const) {
-            const el = $(sel);
-            if (el.length > 0) { contentEl = el; break; }
-        }
-    }
-
-    if (contentEl.length === 0) {
-        const body = $('body').clone();
-        body.find('nav, header, footer, .sidebar, .betterdocs-sidebar, script, style, noscript').remove();
-        return { title, html: body.html() || '' };
-    }
-
-    // Remove non-content elements
-    contentEl.find([
-        '.betterdocs-toc',           // inline table of contents
-        '.betterdocs-entry-footer',  // "was this helpful?" feedback
-        '.docs-navigation',          // prev/next links
-        '.betterdocs-breadcrumb',    // breadcrumb trail
-        '.reading-time',             // "X min read"
-        '.betterdocs-mobile-nav',    // mobile nav
-        '.betterdocs-sidebar',       // sidebar if nested
-        'script', 'style', 'noscript',
-    ].join(', ')).remove();
-
-    return { title, html: contentEl.html() || '' };
-}
-
 async function scrapeGuide(
     link: GuideLink,
     td: TurndownService,
 ): Promise<{ url: string; markdown: string; title: string } | null> {
     try {
         const html = await fetchWithRetry(link.url);
-        const $ = cheerio.load(html);
-
-        const { title: rawTitle, html: contentHtml } = extractContent($);
+        const { title: rawTitle, html: contentHtml } = guideArticle(html);
         const title = rawTitle.replace(/\s+/g, ' ').trim();
 
         // Convert to markdown

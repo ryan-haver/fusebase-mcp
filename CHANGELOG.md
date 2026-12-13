@@ -13,7 +13,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 - Preserve web tag details for text clients and return tag names in structured output. Support current and earlier workspace email, mention, task quota and permission responses. Organization permission reads exclude private invitations.
 - Send database row IDs in FuseBase's expected format. Reject selector combinations the service ignores, check requested fields and rows, and page unpaginated bypass results locally. Use `cacheStrategy: "reset"` for fresh filtered or sorted reads.
-- Verify negotiated capabilities, templates, prompts and tool outputs against the running server. Creating a temporary organization token and publishing a test portal each require explicit opt-in. See [Live testing](docs/TESTING.md).
+- Verify negotiated capabilities, templates, prompts and tool outputs against the running server. Creating a temporary organization token and publishing a test portal each require explicit opt-in. See [Live testing](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md).
+- Updated the WebSocket client and build dependencies. Guide downloads now use the HTML parser directly for article content and navigation links.
 
 ### MCP v2
 
