@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { FusebaseGateBridge } from "../../src/gate-bridge.js";
+import { FusebaseClient } from "../../src/client.js";
 import { fakeClient, startServer } from "./helpers/server.js";
 
 interface RpcRequest {
@@ -107,6 +108,43 @@ describe("current upstream discovery contracts", () => {
     const requests = gate.calls.filter(call => call.params?.name === "tool_call");
     expect(requests.map(call => call.params?.arguments)).toEqual(Array(2).fill({ opId: "getHealth", args: {} }));
     expect(gate.toolCallCount("whoami")).toBe(0);
+  });
+
+  it("sends only body.operations for the Gate client and direct permission lookups", async () => {
+    const gate = stubGate(req => jsonResponse(toolResult(req.id, { ok: true })));
+    const gateBridge = new FusebaseGateBridge({ gateToken: "test", useEnvironment: false });
+    const client = new FusebaseClient({ host: "unit.invalid", orgId: "org", gateBridge, autoRefresh: false });
+    const operations = ["getHealth", "createWorkspaceNote"];
+    const args = { body: { operations } };
+    const opId = "resolveOperationPermissions";
+    await client.resolveOperationPermissions(operations);
+    await gateBridge.toolCall(opId, args);
+    await client.listPermissionCatalog();
+    expect(gate.calls.filter(call => call.params?.name === "tool_call").map(call => call.params?.arguments)).toEqual([
+      { opId, args }, { opId, args }, { opId: "listPermissionCatalog", args: {} },
+    ]);
+    expect(gate.toolCallCount("whoami")).toBe(0);
+  });
+
+  it.each(["structured", "text"])("recognizes a nested Gate revision conflict in %s without exposing details or replaying", async mode => {
+    const error = { message: "The note has changed.", apiData: {
+      errorCode: "markdown_note_revision_conflict", currentRevision: 2, content: "private-marker",
+    } };
+    const gate = stubGate(req => jsonResponse(mode === "structured"
+      ? { jsonrpc: "2.0", id: req.id, result: { isError: true, structuredContent: { ok: false, error } } }
+      : toolResult(req.id, { ok: true, data: { success: false, error } })));
+    const gateBridge = new FusebaseGateBridge({ gateToken: "test", useEnvironment: false });
+    const client = new FusebaseClient({ host: "unit.invalid", orgId: "org", gateBridge, autoRefresh: false });
+    const session = await startServer(client);
+    try {
+      const result = await session.callText("update_page_content", {
+        workspaceId: "ws", pageId: "p", contentVersion: "markdown_v3", markdown: "draft", revision: 1,
+      });
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/revision conflict.*reconcile/i);
+      expect(result.text).not.toMatch(/private-marker|currentRevision|permissions/);
+      expect(gate.toolCallCount("tool_call")).toBe(1);
+    } finally { await session.close(); }
   });
 
   it("pins a filtered catalog while projecting compact pages and detects metadata drift beyond page one", async () => {

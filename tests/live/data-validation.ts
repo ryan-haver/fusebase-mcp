@@ -2154,7 +2154,20 @@ async function runAllSuites(client: Client, targetWsId: string, disposable: bool
 
     const catalogRes = await callTool(client, "fusebase_token_permission_catalog", {});
     assertJson(catalogRes, "fusebase_token_permission_catalog");
-    ok("fusebase_token_permission_catalog", "Queried Gate permission catalog");
+    const lookup = await callTool(client, "fusebase_token_permission_catalog", {
+      operations: ["getHealth", "listPermissionCatalog"],
+    });
+    assertObject(lookup, "Gate permission lookup");
+    assertArray(lookup.operations, "matched operations", 2);
+    assertArray(lookup.missing, "unresolved operations");
+    assertEqual(lookup.missing.length, 0, "both known names resolved");
+    assertObject(lookup.operations[0], "public operation");
+    assertObject(lookup.operations[1], "permission catalog operation");
+    assertEqual(lookup.operations[0].operationId, "getHealth", "public operation name");
+    assertEqual(lookup.operations[0].requiredPermission, null, "Gate health is public");
+    assertEqual(lookup.operations[1].operationId, "listPermissionCatalog", "permission catalog operation name");
+    assertEqual(lookup.operations[1].requiredPermission, "token.read", "permission catalog requires token.read");
+    ok("fusebase_token_permission_catalog", "Queried the catalog and resolved one public and one scoped operation");
 
     const whoamiRes = await callTool(client, "fusebase_gate_whoami", { target: "gate" });
     assertJson(whoamiRes, "fusebase_gate_whoami");

@@ -42,6 +42,8 @@ Set credentials in the server's environment or an untracked `.env` beside `packa
 
 Most token setups discover the tenant automatically. No browser installation is needed for tokens. Credentials determine what upstream operations are available. Check [route details](docs/TOKEN-ROUTES.md) for exceptions, including Markdown v3 availability.
 
+To [look up required permissions](docs/TOKEN-ROUTES.md#look-up-gate-permissions), call `fusebase_token_permission_catalog` with `{"operations":["getWorkspaceMarkdownNote","updateWorkspaceMarkdownNoteContent"]}`. It queries the Gate registry without running either operation. Check `check_session_health` for the current token's Markdown grants.
+
 ```sh
 node dist/index.js --starter --doctor
 ```

@@ -106,6 +106,8 @@ export type UpstreamSchemaMode = "input" | "output" | "both" | "summary" | "full
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+// These Gate schemas reject all tenant defaults, even a root orgId.
+const UNSCOPED_GATE_READS = new Set(["getHealth", "listPermissionCatalog", "resolveOperationPermissions"]);
 
 function positiveLimit(value: number | string, name: string): number {
   if (!/^\d+$/.test(String(value)) || Number(value) <= 0 || Number(value) > 2_147_483_647) {
@@ -222,8 +224,7 @@ export class FusebaseGateBridge {
     options: { applyDefaults?: boolean; acceptJsonValue?: boolean } = {},
   ): Promise<unknown> {
     const effectiveTarget = target || (this.hasGate ? "gate" : "dashboards");
-    // Gate health has no arguments and rejects additional properties, including orgId.
-    const exact = options.applyDefaults === false || (effectiveTarget === "gate" && opId === "getHealth");
+    const exact = options.applyDefaults === false || (effectiveTarget === "gate" && UNSCOPED_GATE_READS.has(opId));
     const identity = exact ? undefined : await this.getIdentity(effectiveTarget);
 
     const mergedArgs: Record<string, unknown> = { ...args };
@@ -238,7 +239,6 @@ export class FusebaseGateBridge {
         if (!mergedArgs.scope_type) mergedArgs.scope_type = "org";
         if (!mergedArgs.scope_id) mergedArgs.scope_id = identity.orgId;
       } else if (
-        opId === "listPermissionCatalog" ||
         opId === "createToken" ||
         opId === "updateToken" ||
         opId === "getToken" ||

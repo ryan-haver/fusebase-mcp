@@ -9,6 +9,11 @@ export function object(value: unknown): value is JsonObject {
 
 export function detail(error: unknown): string {
   for (let depth = 0; depth < 4 && object(error); depth++) {
+    // Gate may encode a stale Markdown write in an MCP tool error without HTTP 409.
+    // Keep only the known conflict signal. apiData can contain private page data.
+    if (object(error.apiData) && error.apiData.errorCode === "markdown_note_revision_conflict") {
+      return "markdown_note_revision_conflict";
+    }
     const code = error.code ?? error.error_code;
     if (typeof error.message === "string" && error.message.trim()) {
       return redactUpstreamDetail(typeof code === "string" || typeof code === "number" ? `${code}: ${error.message}` : error.message);

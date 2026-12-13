@@ -234,7 +234,7 @@ Inputs in brackets are optional. See the tool description for conditional requir
 | `fusebase_token_create`<br>Create a new FuseBase API token with specified scopes and permissions (secret token returned only once) via FuseBase Gate. | Write | gate | `name`, `scopes`, `permissions`, [`expiresAt`], [`profile`] | `delivery`, `permissionCount`, `scopeCount` |
 | `fusebase_token_get`<br>Retrieve details of a specific FuseBase API token by its global ID via FuseBase Gate. | Read | gate | `tokenId`, [`profile`] | `token` |
 | `fusebase_token_list`<br>List all FuseBase API tokens belonging to the organization / user with scopes, provisioning source, and expiry via FuseBase Gate. | Read | gate | [`tokenSource`], [`includeExpired`], [`page`], [`limit`], [`profile`] | `tokens` |
-| `fusebase_token_permission_catalog`<br>List all platform base permissions and service-owned permissions registered on the FuseBase Gate platform. | Read | gate | [`profile`] | `catalog` |
+| `fusebase_token_permission_catalog`<br>List the Gate permission catalog or pass operations to look up their required permissions. This reads the registry without running the operations or checking your grants. | Read | gate | [`operations`], [`profile`] | `catalog` |
 | `fusebase_token_revoke`<br>Permanently revoke (soft delete) a FuseBase API token so it can no longer be used for authentication. | Review | gate | `tokenId`, [`profile`] | `revocation` |
 
 ### Isolated SQL stores

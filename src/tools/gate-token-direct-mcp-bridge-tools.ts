@@ -10,6 +10,7 @@ import { contentVersionField } from "./page-content.js";
 import { downloadWorkspaceFile } from "../attachments.js";
 import { fileContent } from "./file-content.js";
 import { gatePayload } from "../gate-bridge.js";
+import { permissionLookup } from "../gate-permissions.js";
 import { listGateFiles, transferNote, trashItems } from "../gate-notes.js";
 
 export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, getClient: ClientProvider): void {
@@ -241,14 +242,18 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
 
   registerAnnotatedTool(server,
     "fusebase_token_permission_catalog",
-    "List all platform base permissions and service-owned permissions registered on the FuseBase Gate platform.",
+    "List the Gate permission catalog or pass operations to look up their required permissions. This reads the registry without running the operations or checking your grants.",
     {
+      operations: z.array(z.string().trim().min(1).max(256)).min(1).max(256).optional()
+        .describe("Gate operation IDs or upstream MCP names. Unknown names appear in missing. Omit for the full catalog."),
       profile: z.string().optional().describe("Named authentication profile"),
     },
-    async ({ profile }) => {
+    async ({ profile, operations }) => {
       const client = await getClient(profile);
       try {
-        const result = await client.listPermissionCatalog();
+        const result = operations
+          ? permissionLookup(await client.resolveOperationPermissions(operations), operations)
+          : await client.listPermissionCatalog();
         return namedResult(result, "catalog");
       } catch (error) {
         return errorResult(error);

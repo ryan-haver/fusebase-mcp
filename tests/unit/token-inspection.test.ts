@@ -24,6 +24,62 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+describe("Gate permission registry", () => {
+  const tool = "fusebase_token_permission_catalog";
+  const required = { requested: "getWorkspaceMarkdownNote", found: true, operation_id: "getWorkspaceMarkdownNote", required_permission: "notes.markdown.read" };
+  const free = { requested: "getHealth", found: true, operation_id: "getHealth", required_permission: null };
+  const unknown = { requested: "unknown", found: false, operation_id: null, required_permission: null };
+  const data = { permissions: ["notes.markdown.read"], missing: ["unknown"], operations: [required, free, unknown, required] };
+  const operations = data.operations.map(item => item.requested);
+
+  it("preserves the full catalog and looks up named operations in read-only mode without executing them", async () => {
+    const catalog = { ok: true, data: { permissions: ["notes.read"] } };
+    const calls = spy().mockResolvedValueOnce(catalog).mockResolvedValueOnce({
+      ok: true, data: { success: true, data: { ...data, unrelated: "omit" } },
+    });
+    server = await startServer(client, { tier: "all", readOnly: true });
+    const all = await server.mcp.callTool({ name: tool, arguments: {} });
+    expect(all.structuredContent).toEqual({ catalog });
+    expect(all.content).toMatchObject([{ text: JSON.stringify(catalog) }]);
+    const match = await server.mcp.callTool({ name: tool, arguments: { operations: operations.map(item => " " + item) } });
+    const expected = { permissions: data.permissions, missing: data.missing, operations: data.operations.map(item => ({
+      requested: item.requested, found: item.found, operationId: item.operation_id, requiredPermission: item.required_permission,
+    })) };
+    expect(match.structuredContent).toEqual({ catalog: expected });
+    expect(match.content).toMatchObject([{ text: JSON.stringify(expected) }]);
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenNthCalledWith(1, "listPermissionCatalog", {});
+    expect(calls).toHaveBeenNthCalledWith(2, "resolveOperationPermissions", { body: { operations } }, "gate", exact);
+  });
+
+  it("rejects unusable names before contacting Gate", async () => {
+    const calls = spy();
+    server = await startServer(client, { tier: "all" });
+    for (const inputs of [[], [" "], ["x".repeat(257)], Array(257).fill("x")]) {
+      expect((await server.callText(tool, { operations: inputs })).isError).toBe(true);
+    }
+    expect(calls).not.toHaveBeenCalled();
+  });
+
+  it("never interprets incomplete or contradictory registry results as public access", async () => {
+    const calls = spy();
+    server = await startServer(client, { tier: "all" });
+    for (const invalid of [
+      {}, { ...data, missing: [] }, { ...data, permissions: [] },
+      { ...data, permissions: [...data.permissions, ...data.permissions] },
+      { ...data, permissions: ["notes.write"] }, { ...data, operations: [required] },
+      { ...data, operations: [free, required, unknown, required] },
+      { ...data, operations: [required, { ...free, required_permission: undefined }, unknown, required] },
+      { ...data, operations: [required, free, { ...unknown, operation_id: "unknown" }, required] },
+    ]) {
+      calls.mockResolvedValueOnce({ data: invalid });
+      const result = await server.callText(tool, { operations });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("inconsistent Gate permission lookup");
+    }
+  });
+});
+
 describe("portal reads", () => {
   it("keeps setup fields out of both MCP representations without changing the source", async () => {
     const privateRecord = { ...portal, setupCode: "private-marker", settings: { setup_password: "private-marker", theme: "dark" } };

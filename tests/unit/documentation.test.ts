@@ -119,7 +119,10 @@ describe("operator examples", () => {
       "search_pages", "get_page_content", "append_page_content", "append_page_content", "append_page_content",
       "update_page_content", "update_page_content", "attach_gate_file",
     ] },
-    { path: "docs/TOKEN-ROUTES.md", names: ["list_org_groups", "get_group_access", "stage_portal_page", "count_isolated_sql_rows", "get_database_rows", "update_view"] },
+    { path: "docs/TOKEN-ROUTES.md", names: [
+      "list_org_groups", "get_group_access", "stage_portal_page", "count_isolated_sql_rows",
+      "get_database_rows", "update_view", "fusebase_token_permission_catalog",
+    ] },
   ])("keeps $path valid against registered inputs and editor blocks", async ({ path, names }) => {
     const { server } = createFusebaseServer({ buildClient: vi.fn() });
     try {

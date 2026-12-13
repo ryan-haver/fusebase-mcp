@@ -3870,7 +3870,7 @@ export class FusebaseClient {
   /** Resolve required permissions for specific operations */
   async resolveOperationPermissions(operations: string[]): Promise<unknown> {
     if (this.gateBridge?.hasGate) {
-      return this.gateBridge.toolCall("resolveOperationPermissions", { operations });
+      return this.gateBridge.toolCall("resolveOperationPermissions", { body: { operations } }, "gate", { applyDefaults: false });
     }
     throw new Error("Operation permission resolution requires Gate MCP bridge. Configure FUSEBASE_GATE_TOKEN or FUSEBASE_TOKEN.");
   }

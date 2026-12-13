@@ -2,7 +2,7 @@
 
 ## December 13, 2026
 
-**194 of 200 tool names were exercised across multiple runs**, including 22 of the 23
+**195 of 200 tool names were exercised across multiple runs**, including all 23
 additions to the 177-tool catalog. A call can be a preview, a local operation or a
 deliberate rejection. This count measures calls. Use the [dashboard](https://fusebase-mcp.thefusebase.app/validation)
 for the exact build, stages, assertions, skips and cleanup status of one recorded run.
@@ -26,9 +26,11 @@ response text only. It excludes wire framing and structured results.
 | Baseline [0826c1e](https://github.com/ryan-haver/fusebase-mcp/commit/0826c1efd0528aabf11c281ca2bbb4478bd4958a) on Node 26.15 | All 12 stages passed. 1,073 unit tests and 2,019 live assertions passed. The live stages called 167 unique tools and recorded 37 skips across stages. Cleanup passed. |
 | Additional data checks during development | All seven selected stages passed, including 735 live assertions, 176 distinct tool calls by name and the leftover sweep. There were 24 skips. These overlap the baseline. |
 | Account checks | 16 assertions passed. Read, changed and restored the sidebar preference. Refreshed sign-in and verified the saved session from a new server process. The cleanup stage passed. |
+| Published preview [b496964](https://github.com/ryan-haver/fusebase-mcp/commit/b4969643f41f3237f9a2d0159dca1f506597dfa8) | All 12 stages and the leftover sweep passed. The run recorded 1,139 unit tests, 2,283 live assertions, 179 unique tool calls by name, 25 skipped checks and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49154291092) passed all 11 jobs. |
 | Focused checks | Separate tests covered server features, file reuse, portal invitation, token lifecycle, a store checkpoint and a hosted app. The connected FuseBase integration also verified a disabled flow and creation and removal of an empty folder. Both existing flows retained their project, version, status and folder assignment. |
 
-The three recorded runs above cover 181 distinct names. The focused checks add 13.
+The four recorded runs above cover 181 distinct names. Focused checks add 14,
+including a standalone file download performed after the preview run.
 The evidence spans the baseline and subsequent changes. Do not add the assertion counts,
 treat an accepted write as a read-back, or apply a historical pass to a different commit.
 
@@ -39,23 +41,26 @@ treat an accepted write as a read-back, or apply a historical pass to a differen
 | [MCP v2](MCP-V2.md) | Stdio and loopback HTTP with live upstream data. Checked discovery, server card and conditional requests, progress, cancellation, guided search, declined and approved edits, typed resource links, scoped completion and notifications. All nine eligible reads were promoted to tasks. Polled results and the notification stream agreed. |
 | Page consistency | Compared SHA-256 digests of the actual page, background reads and page-change events after edits. Checked stale chunks and guarded replacements. Independently checked a schema-change event. A live replica occasionally returned older content. The editor now compares clocks and deleted ranges, retries stale snapshots before editing and never retries a submitted edit on that basis. |
 | Workspace data | Page and folder lifecycle, tasks, comments, block conversion, views, relations, rows, group access, development SQL, AI responses, thread continuation and web extraction with independent read-back. Copies, favorites, tags, Trash and private attachment reuse were verified in a separate workspace. Downloaded attachment bytes matched the source. |
+| Standalone files | Uploaded one synthetic 37-byte text file in the editor. The connected integration supplied fresh Gate results to the built server. It listed the file, downloaded it and matched every byte and the original SHA-256. A second download with an incorrect digest failed as expected. The workspace disappeared from both listings, its detail returned 404 and no portal remained. |
+| Gate permissions | The compiled permission lookup produced the strict request. The connected Gate integration resolved 230 distinct operation IDs with 29 permission names, preserved repeated inputs and flagged one unknown name. Modern and legacy clients both decoded the reply. This checked the registry without invoking the listed operations. |
 | Portals | Read back the share flag in both directions and verified an unpublished draft block by list and detail. A restricted invitation and sign-in request were accepted. Independent reads verified the temporary client and two issued links. Both links were revoked. Membership, pending invitation, portal and workspace were absent after cleanup. Inbox delivery and browser activation were not confirmed. |
 | Tokens and storage | Verified the exact scope and revocation of a one-hour `notes.read` token. Created one dedicated QA store and one development checkpoint with a physical snapshot. Both persist by design. |
 | Hosted CLI | Initialized a disposable product with no Git remote, changed and restored owner-only app access, deployed only that app without store provisioning, and matched the build ID, frontend marker, authenticated JSON response and console logs. Unauthenticated backend access returned 401. System logs also returned service events. Revoked the four temporary tokens and removed the product. Both hostname paths and the app and product app-list lookups returned 404. The original product and token sets remained intact. |
 
 ### Limits and reliability
 
-- Six tool names were outside this live sample. `download_folder_file` needs a designated
-  standalone workspace file with a known digest. The sandbox lacked one. Page attachments
-  use a different route. The five flow operations were `create_automation_flow`,
+- Five tool names were outside the live sample. They were `create_automation_flow`,
   `update_automation_flow`, `delete_automation_flow`, `trigger_automation_flow` and
   `fusebase_work_trigger_n8n`. No flow was created, changed, run or removed.
   In-memory tests for both protocol generations checked the five adapters, write review,
   upstream failures and the rejection of same-size files with a different digest.
   These checks are excluded from the live count.
-- Gate declined discovery of all five native Markdown operations because the test identity
-  lacked `notes.markdown.read` and `notes.markdown.write`. Classic editing passed. No grants
-  were broadened. Check `check_session_health` before choosing the native format.
+- The test identity lacked `notes.markdown.read` and `notes.markdown.write`. All five native
+  Markdown operations were absent from its catalog. Gate returned HTTP 400 on a request
+  limited to those two permissions. The cause was unconfirmed. Token listings before and
+  after the request matched. Classic editing passed. Local HTTPS tests exercised native
+  reads, edits and stale-revision rejection across four client and gateway combinations.
+  Live native edits remain unverified. Check `check_session_health` before choosing the native format.
 - The CLI self-update used its dry run. Sidecars and secret declarations used local
   configuration. No real secret values were provisioned. The first hosted build failed
   after the old five-minute client timeout. The replacement build used the backend port

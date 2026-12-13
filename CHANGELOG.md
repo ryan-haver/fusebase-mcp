@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Live verification
 
+- Look up required permissions by Gate operation in `fusebase_token_permission_catalog`. Preserve unknown names and public operations separately. Pass only `body.operations` to Gate.
+- Recognize stale Markdown edits when Gate returns the conflict code inside an MCP error without HTTP 409. Prompt the editor to read and reconcile before trying again.
 - Add compact gateway discovery, a catalog hash for pagination, and review checks for the selected gateway. Keep Gate health requests free of automatically injected organization fields.
 - Guard editor reads and writes against older Yjs replicas, including delete-only revisions. Confirm edits using a separate server read and stop on uncertain outcomes.
 - Report explicit Gate Markdown grants in `check_session_health`, validate file identity and integrity, and omit portal provisioning fields from metadata.

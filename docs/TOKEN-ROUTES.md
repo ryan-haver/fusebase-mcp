@@ -131,13 +131,27 @@ FuseBase ignores filters when given exact row IDs. The server rejects that combi
 
 For `import_csv`, verify the header row, mapping and target table before importing. For a task handoff with `fusebase_swarm_task_transition`, supply both `nextRole` and `roleColumnKey` to change the assignee role. The server reads the exact row and submits status, role and audit changes in one batch. It cannot lock out external editors.
 
+## Look up Gate permissions
+
+Use the read-only `fusebase_token_permission_catalog` tool with no arguments to list all registered permissions. For a smaller result, supply up to 256 Gate operation IDs or upstream MCP names. The lookup does not run them or issue a token.
+
+```json
+{
+  "operations": ["getHealth", "getWorkspaceMarkdownNote", "updateWorkspaceMarkdownNoteContent"]
+}
+```
+
+Read `structuredContent.catalog` or parse the text as JSON. `permissions` lists the distinct permission names. Each entry in `operations` preserves the request order and reports `requested`, `found`, `operationId` and `requiredPermission`. Only a matched operation with a null permission is public in the registry. Check `missing` for unrecognized names. The lookup rejects incomplete or inconsistent results.
+
+Compare the returned requirements with `fusebase_gate_whoami` and the current operation catalog. An alternative grant can make an operation visible. Workspace and resource restrictions still apply. A registry entry alone cannot establish access.
+
 ## Inspect the current API
 
 Use `fusebase_discover_operations` with `target: "gate"` or `"dashboards"`. Search with `query`, then pass a specific `opId` and follow `requiredPrompts` using `promptGroups`. Read the schema before using any unfamiliar operation. `fusebase_direct_tool_call` can make changes and is restricted to trusted deployments. Favor typed tools with validation and explicit confirmations.
 
 For a small inventory, call `fusebase_discover_operations` with `{"target":"gate","compact":true,"limit":100}`. This lists names, schema versions and danger flags. Use `nextOffset` as `offset` and pass the first page's `catalogHash` as `expectedCatalogHash` on subsequent pages. Keep the same target, query and profile. If the hash changes, discard the partial list and restart at zero. A null next offset ends the list. Repeat for `dashboards`.
 
-The hash covers the target, search terms and ordered matching summaries, including descriptive text. It does not read every full schema or establish that a call is authorized. Compare each operation's `schemaVersion` over time and fetch `schemaMode: "both"` for changes. A false or absent `dangerous` flag does not guarantee a read. Gate's `getHealth` takes no fields, so the bridge automatically omits organization defaults for it.
+The hash covers the target, search terms and ordered matching summaries, including descriptive text. It does not read every full schema or establish that a call is authorized. Compare each operation's `schemaVersion` over time and fetch `schemaMode: "both"` for changes. A false or absent `dangerous` flag does not guarantee a read. The bridge omits organization defaults for Gate's `getHealth`, `listPermissionCatalog` and `resolveOperationPermissions`. The last operation requires `body.operations` when called directly.
 
 On December 13, 2026, two discovery passes for one configured account returned 225 Gate and 28 Dashboards operations with matching schema versions and flags. Counts vary by permissions and release. See the [live validation record](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md) for the operations exercised separately. The [earlier token measurements](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TOKEN-COVERAGE.md) apply to an earlier revision.
 
