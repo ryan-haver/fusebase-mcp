@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { Snapshot } from "../apps/client-portal-dashboard/apps/status-dashboard/src/lib/model.js";
 import { sourceIdentity } from "./lib/evidence.js";
+import type { ReleaseManifest } from "./lib/deployment-verification.js";
 import { dashboardDiscovery } from "./lib/dashboard-discovery.js";
 import { dashboardEvidence, recordedRun } from "./lib/dashboard-evidence.js";
 import { listGuideSections, loadGuideIndex } from "../src/guide-loader.js";
@@ -46,20 +47,30 @@ const data: Snapshot = {
 // The CLI may rebuild the SPA. Pin both builds to the reviewed release and
 // never let another concurrent test run silently replace the published results.
 const expected = process.env.FUSEBASE_DASHBOARD_RELEASE;
+let release: ReleaseManifest | undefined;
 if (expected) {
-  const release = z.object({
+  const { updated, ...manifest } = z.object({
     commit: z.literal(source.commit), sourceHash: z.literal(source.sourceHash),
     evidenceRunId: z.uuid(), buildId: z.uuid(), updated: z.iso.datetime(),
   }).parse(JSON.parse(expected));
-  if (evidence.status !== "current" || evidence.runId !== release.evidenceRunId ||
+  if (evidence.status !== "current" || evidence.runId !== manifest.evidenceRunId ||
       evidence.checks.some(stage => stage.status !== "passed")) {
     throw new Error("Dashboard sources or evidence changed after preflight");
   }
-  data.updated = release.updated;
+  data.updated = updated;
+  release = manifest;
 }
 const output = process.argv.find(arg => arg.startsWith("--output="))?.slice(9);
-const outputPath = output ? resolve(output) : join(root, "apps/client-portal-dashboard/apps/status-dashboard/src/data/project-status.json");
+const spa = join(root, "apps/client-portal-dashboard/apps/status-dashboard");
+const outputPath = output ? resolve(output) : join(spa, "src/data/project-status.json");
 mkdirSync(dirname(outputPath), { recursive: true });
 atomicWrite(outputPath, JSON.stringify(data, null, 2) + "\n");
+if (!output) {
+  // Vite copies public/ on every build, including the first preview after a deployment.
+  const manifest = release ?? {
+    preview: true, buildId: null, commit: source.commit, sourceHash: source.sourceHash, evidenceRunId: evidence.runId,
+  };
+  atomicWrite(join(spa, "public/release.json"), JSON.stringify(manifest));
+}
 console.log(`Dashboard v${data.version} at ${source.commit.slice(0, 8)} · SDK ${data.protocol.sdk.server} · ${data.tools.length} tools · ${data.prompts.length} prompts`);
 console.log(`Selected stages: ${evidence.checks.length} (${evidence.status}). Output: ${outputPath}`);

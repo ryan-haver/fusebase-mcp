@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { openVerificationBrowser, verifyDashboardBrowser } from "./lib/dashboard-browser.js";
-import { atomicWrite } from "../src/runtime-data.js";
 import { recordedRun } from "./lib/dashboard-evidence.js";
 import { requireReleaseEvidence, sourceIdentity } from "./lib/evidence.js";
 import { OFFLINE } from "./lib/test-stages.js";
@@ -46,11 +45,10 @@ async function main() {
   console.log("[1/4] Checking app, source, pushed revision and validation run");
   const release: ReleaseManifest = { ...preflight(), buildId: randomUUID() };
   const env = { ...process.env, FUSEBASE_DASHBOARD_RELEASE: JSON.stringify({ ...release, updated: new Date().toISOString() }) };
-  atomicWrite(join(spa, "public/release.json"), JSON.stringify(release));
   console.log("[2/4] Building and testing the dashboard");
   execSync("npm run build", { cwd: spa, stdio: "inherit", env });
   execSync("npm run lint", { cwd: spa, stdio: "inherit" });
-  execSync("npm run test:dashboard", { cwd: root, stdio: "inherit" });
+  execSync("npm run test:dashboard", { cwd: root, stdio: "inherit", env });
   const browser = await openVerificationBrowser();
   try {
     const check = preflight();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { fakeClient, startServer } from "./helpers/server.js";
 
@@ -42,6 +43,23 @@ it.each([{ expiresAt: 1 }, { size: 20_000_000 }, { fileName: "" }, { orgId: "oth
   expect(result.isError).toBe(true);
   expect(result.text).not.toContain("temporary-private");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("verifies standalone file bytes and discards same-size substitutions", async () => {
+  await start({ ...file, orgId: "unit-org", workspaceId: "ws", fileId: "f" });
+  const expectedSha256 = createHash("sha256").update("work").digest("hex");
+  const fetch = vi.fn().mockResolvedValueOnce(new Response("work")).mockResolvedValueOnce(new Response("w0rk"));
+  vi.stubGlobal("fetch", fetch);
+  const args = { workspaceId: "ws", fileId: "f", expectedSha256: expectedSha256.toUpperCase() };
+  const verified = await session.mcp.callTool({ name: "download_folder_file", arguments: args });
+  expect(verified.isError).not.toBe(true);
+  expect(verified.structuredContent).toMatchObject({ sha256: expectedSha256, size: 4 });
+  const rejected = await session.callText("download_folder_file", args);
+  expect(rejected.isError).toBe(true);
+  expect(rejected.text).toContain("SHA-256 mismatch");
+  expect(rejected.text).not.toContain(Buffer.from("w0rk").toString("base64"));
+  expect(rejected.text).not.toContain("temporary-private");
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it("checks the reported size before returning file content", async () => {

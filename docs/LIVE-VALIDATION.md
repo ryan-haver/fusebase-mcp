@@ -44,6 +44,9 @@ treat an accepted write as a read-back, or apply a historical pass to a differen
   use a different route. The five flow operations were `create_automation_flow`,
   `update_automation_flow`, `delete_automation_flow`, `trigger_automation_flow` and
   `fusebase_work_trigger_n8n`. No flow was created, changed, run or removed.
+  In-memory tests for both protocol generations checked the five adapters, write review,
+  upstream failures and the rejection of same-size files with a different digest.
+  These checks are excluded from the live count.
 - Gate declined discovery of all five native Markdown operations because the test identity
   lacked `notes.markdown.read` and `notes.markdown.write`. Classic editing passed. No grants
   were broadened. Check `check_session_health` before choosing the native format.

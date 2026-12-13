@@ -148,13 +148,20 @@ async function production(url) {
   assert.equal(await app.getAttribute('data-commit'), data.evidence.source.commit);
   assert.equal(await page.getByTestId('validation-status').innerText() === 'Checks passed',
     data.evidence.status === 'current' && data.evidence.checks.every(c => c.status === 'passed'));
+  const responseManifest = await page.request.get(new URL('/release.json', url).href);
+  assert.equal(responseManifest.status(), 200);
+  const published = await responseManifest.json();
+  const identity = {
+    commit: data.evidence.source.commit, sourceHash: data.evidence.source.sourceHash, evidenceRunId: data.evidence.runId,
+  };
   if (process.env.FUSEBASE_DASHBOARD_RELEASE) {
     const manifest = JSON.parse(process.env.FUSEBASE_DASHBOARD_RELEASE);
-    assert.equal(manifest.updated, data.updated);
-    assert.equal(manifest.evidenceRunId, data.evidence.runId);
-    const published = await (await page.request.get(new URL('/release.json', url).href)).json();
-    for (const key of ['commit', 'sourceHash', 'buildId', 'evidenceRunId']) assert.equal(published[key], manifest[key]);
+    assert.equal(typeof manifest.buildId, 'string');
+    assert.deepEqual(manifest, { ...identity, buildId: manifest.buildId, updated: data.updated });
+    assert.deepEqual(published, { ...identity, buildId: manifest.buildId });
     assert.equal(await page.getByTestId('validation-status').innerText(), 'Checks passed');
+  } else {
+    assert.deepEqual(published, { ...identity, preview: true, buildId: null });
   }
   await contains(page, 'v' + data.version);
   await contains(page, data.protocol.modernProtocol);

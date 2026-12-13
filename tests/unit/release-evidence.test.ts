@@ -27,6 +27,10 @@ describe("REV-07 deployment verification", () => {
     await expect(verifyRelease("https://example.invalid/", release, { attempts: 1, fetcher: vi.fn(async () => Response.json({ ...release, commit: "old" })) })).rejects.toThrow("identity");
     await expect(verifyRelease("https://example.invalid/", release, { attempts: 1, fetcher: vi.fn(async () => { throw new Error("timeout"); }) })).rejects.toThrow("timeout");
   });
+  it("rejects previews even if an old build ID is still present", async () => {
+    const fetcher = vi.fn(async () => Response.json({ ...release, preview: true }));
+    await expect(verifyRelease("https://example.invalid/", release, { fetcher, attempts: 1 })).rejects.toThrow("identity");
+  });
   it("polls until the exact release is visible", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ ...release, buildId: "old" })).mockResolvedValueOnce(Response.json(release));
     await verifyRelease("https://example.invalid/", release, { fetcher, attempts: 2, delayMs: 0 });
