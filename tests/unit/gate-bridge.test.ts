@@ -39,6 +39,7 @@ function stubGate(onToolCall: Handler, opts: { onInitialize?: Handler } = {}) {
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
     const req = JSON.parse(String(init.body)) as RpcRequest;
     calls.push(req);
+    if (req.method === "server/discover") return new Response("Initialize first", { status: 400 });
     if (req.method === "initialize") {
       if (opts.onInitialize) return opts.onInitialize(req, init);
       sessions++;
@@ -117,7 +118,7 @@ describe("current upstream discovery contracts", () => {
       expect(toolsDescribe).toHaveBeenCalledWith("getPortal", "gate", "input");
       expect(promptsSearch).toHaveBeenCalledWith(["portals"], "gate");
       await session.callText("fusebase_direct_tool_call", { opId: "getHealth", applyDefaults: false });
-      expect(toolCall).toHaveBeenCalledWith("getHealth", {}, undefined, { applyDefaults: false });
+      expect(toolCall).toHaveBeenCalledWith("getHealth", {}, undefined, { applyDefaults: false, acceptJsonValue: true });
     } finally { await session.close(); }
   });
 });
@@ -136,7 +137,7 @@ describe("gate-bridge fetch timeout (COR-7)", () => {
         reject(init.signal?.reason ?? new DOMException("aborted", "AbortError"));
       });
     }));
-    const bridge = new FusebaseGateBridge({ gateToken: "t", timeoutMs: 50 } as any);
+    const bridge = new FusebaseGateBridge({ gateToken: "t", timeoutMs: 50 });
     await bridge.init();
     await expect(bridge.toolCall("listWorkspaces", {})).rejects.toThrow(/timed out after 50 ?ms/);
   });
@@ -262,6 +263,7 @@ describe("gate-bridge whoami errors (MCP-12)", () => {
   function stubUnauthorizedWhoami() {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       const req = JSON.parse(String(init.body)) as RpcRequest;
+      if (req.method === "server/discover") return new Response("Initialize first", { status: 400 });
       if (req.method === "initialize") return jsonResponse({ jsonrpc: "2.0", id: req.id, result: {} }, 200, "s");
       if (req.method === "notifications/initialized") return new Response(null, { status: 202 });
       return unauthorized(req);
@@ -277,6 +279,7 @@ describe("gate-bridge whoami errors (MCP-12)", () => {
   it("whoami throws on an ok:false payload even without isError", async () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       const req = JSON.parse(String(init.body)) as RpcRequest;
+      if (req.method === "server/discover") return new Response("Initialize first", { status: 400 });
       if (req.method === "initialize") return jsonResponse({ jsonrpc: "2.0", id: req.id, result: {} }, 200, "s");
       if (req.method === "notifications/initialized") return new Response(null, { status: 202 });
       return jsonResponse(toolResult(req.id, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid token" } }, false));

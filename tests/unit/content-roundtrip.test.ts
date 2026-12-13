@@ -13,7 +13,7 @@ function build(blocks: ContentBlock[]): Y.Doc {
 }
 
 /** Deltas of every block's characters, in document order. */
-function deltas(doc: Y.Doc): any[][] {
+function deltas(doc: Y.Doc): Array<Array<{ insert: unknown; attributes?: Record<string, unknown> }>> {
   const blocks = doc.getMap<Y.Map<unknown>>("blocks");
   return doc.getArray<string>("rootChildren").toArray().map((id) => {
     const chars = blocks.get(id)?.get("characters");
@@ -75,9 +75,10 @@ describe("htmlToMarkdown (get_page_content markdown mode)", () => {
   });
 
   it("keeps line breaks through a read → write round trip", () => {
-    const blocks = markdownToSchema(htmlToMarkdown("<p>line one<br>line two</p>")) as any[];
+    const blocks = markdownToSchema(htmlToMarkdown("<p>line one<br>line two</p>"));
     expect(blocks).toHaveLength(1);
-    expect(blocks[0].children.map((c: any) => c.text).join("")).toBe("line one\nline two");
+    if (blocks[0].type !== "paragraph") throw new Error("Expected a paragraph");
+    expect(blocks[0].children.map((c) => c.text).join("")).toBe("line one\nline two");
   });
 
   // CON-8: `<i[^>]*>` also matches `<img ...>`, destroying the image.

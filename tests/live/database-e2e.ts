@@ -4,7 +4,7 @@ import { confirmNotFound } from "./lib/harness.js";
  *
  * Runs against live FuseBase (requires valid credentials and FUSEBASE_WORKSPACE_ID as an explicit
  * sandbox opt-in, since it creates and deletes org-level databases). Checks:
- *  1. Tool registration: exactly 177 tools with FUSEBASE_TOOLS=all, including the 51 database,
+ *  1. Tool registration: exactly 200 tools with FUSEBASE_TOOLS=all, including the 60 database,
  *     relational and isolated-store tools listed below.
  *  2. Discovery: list_all_databases, resolve_database_alias for a set of system aliases,
  *     get_database_entity_templates, and get_database_entity for an alias that resolved (skipped
@@ -48,16 +48,18 @@ import {
   verifyWrite,
   readViewRepresentations,
 } from "./lib/harness.js";
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/client";
 
 /** Gate isolated stores not provisioned / not enabled for this org. */
 const ISOLATED_STORES_UNAVAILABLE =
   /requires Gate MCP bridge|Fusebase API error: (402|403|404) [^\n]*\/isolated-stores/;
 
-const EXPECTED_TOOL_COUNT = 177;
+const EXPECTED_TOOL_COUNT = 200;
 
 const DATABASE_TOOLS = [
-  // Core DB tools
+  // Database tools
+  "list_dashboards",
+  "list_database_row_ids",
   "list_databases",
   "get_database_data",
   "get_database_schema",
@@ -110,6 +112,13 @@ const DATABASE_TOOLS = [
   "insert_isolated_sql_row",
   "batch_insert_isolated_sql_rows",
   "list_isolated_sql_tables",
+  "list_isolated_store_stages",
+  "list_isolated_store_revisions",
+  "create_isolated_store_checkpoint",
+  "count_isolated_sql_rows",
+  "get_isolated_sql_stats",
+  "describe_isolated_sql_table",
+  "get_isolated_sql_migration_status",
   "apply_isolated_sql_migrations",
 ];
 
@@ -117,7 +126,7 @@ function phase(title: string): void {
   console.log(`\n── ${title} ──`);
 }
 
-function columnKeyOf(res: any, what: string): string {
+function columnKeyOf(res: AddedColumn, what: string): string {
   const key = res?.columnKey || res?.column?.key;
   assertString(key, `${what} column key`);
   return key;
@@ -125,19 +134,12 @@ function columnKeyOf(res: any, what: string): string {
 
 // ─── Read-back helpers (used by verifyWrite checks) ─────────────────
 
-interface SchemaColumn {
-  key: string;
-  name: string;
-  type: string;
-  editType: string;
-  readonly: boolean;
-  metadata?: Record<string, unknown>;
-  labels?: Array<{ nanoid: string; name: string }>;
-}
+import type { DashboardViewColumn as SchemaColumn, FormattedDatabaseRow } from "../../src/types.js";
+import type { AddedColumn, View } from "./lib/tool-results.js";
 
-/** The dashboard-service wraps most payloads as { success, data }. */
-function payload(res: any): any {
-  return res?.data ?? res;
+/** The dashboard service wraps results as { success, data }. */
+function payload<T>(res: { data: T }): T {
+  return res.data;
 }
 
 async function readSchema(client: Client, dashboardId: string, viewId: string): Promise<SchemaColumn[]> {
@@ -152,19 +154,19 @@ function columnByKey(schema: SchemaColumn[], key: string, what: string): SchemaC
   return col;
 }
 
-async function readRows(client: Client, dashboardId: string, viewId: string): Promise<any[]> {
+async function readRows(client: Client, dashboardId: string, viewId: string): Promise<FormattedDatabaseRow[]> {
   const res = await callTool(client, "get_database_rows", { dashboardId, viewId, limit: 50, resolveNames: true });
   assertArray(res?.rows, `get_database_rows(${viewId}).rows`);
   return res.rows;
 }
 
-async function readViews(client: Client, dashboardId: string): Promise<any[]> {
+async function readViews(client: Client, dashboardId: string): Promise<View[]> {
   const views = payload(await callTool(client, "get_dashboard_detail", { dashboardId }))?.views;
   assertArray(views, `get_dashboard_detail(${dashboardId}).views`);
   return views;
 }
 
-function viewById(views: any[], viewId: string): any {
+function viewById(views: View[], viewId: string): View | undefined {
   return views.find((v) => (v?.global_id ?? v?.id) === viewId);
 }
 
@@ -213,7 +215,7 @@ function isSameNumber(actual: unknown, expected: number): boolean {
  * Assert a row read back from get_database_rows holds exactly the values written, given as
  * { columnKey: value }. Label values are compared by option name, dates by calendar day.
  */
-function assertRowValues(row: any, expected: Record<string, unknown>, schema: SchemaColumn[], what: string): void {
+function assertRowValues(row: FormattedDatabaseRow | undefined, expected: Record<string, unknown>, schema: SchemaColumn[], what: string): void {
   assertObject(row, what);
   for (const [key, want] of Object.entries(expected)) {
     const col = columnByKey(schema, key, what);
@@ -251,7 +253,7 @@ async function main() {
   const workspaceId = requireSandboxWorkspace();
   console.log(`Sandbox workspace: ${workspaceId}`);
 
-  const client = await connectMcp("fusebase-database-tester", { tier: "all" });
+  const client = await connectMcp("fusebase-database-tester", { tier: "all", fullCatalog: true });
   const databasesToCleanup: string[] = [];
   let pendingRelation: { dashboardId: string; relationId: string } | undefined;
   let pendingView: { dashboardId: string; viewId: string } | undefined;
@@ -327,7 +329,7 @@ async function main() {
       assertEqual(db?.title, primaryDbTitle, "created database title");
       assertEqual(db?.metadata?.description, primaryDbDescription, "created database metadata.description");
       assertArray(db?.dashboards, "get_database_detail.data.dashboards", 1);
-      const dash = db.dashboards.find((d: any) => d?.global_id === primaryDashId);
+      const dash = db.dashboards.find((d) => d?.global_id === primaryDashId);
       assertObject(dash, `dashboard ${primaryDashId} in get_database_detail`);
 
       const dashDetail = await callTool(client, "get_dashboard_detail", { dashboardId: primaryDashId });
@@ -346,7 +348,7 @@ async function main() {
     assertObject(updateDbRes, "update_database");
     await verifyWrite("update_database", `database ${primaryDbId} title and description updated`, async () => {
       const detailAfterUpdate = await callTool(client, "get_database_detail", { databaseId: primaryDbId });
-      const titleAfterUpdate = detailAfterUpdate?.data?.title ?? detailAfterUpdate?.title;
+      const titleAfterUpdate = detailAfterUpdate?.data?.title;
       assertEqual(titleAfterUpdate, updatedTitle, "database title after update_database");
       assertEqual(payload(detailAfterUpdate)?.metadata?.description, updatedDescription, "database metadata.description after update_database");
     });
@@ -395,7 +397,7 @@ async function main() {
     await verifyWrite("add_database_column", "7 typed columns present in the schema with their names, types and label options", async () => {
       const schemaAfterAdd = await readSchema(client, primaryDashId, primaryViewId);
       assertArray(schemaAfterAdd, "get_database_schema", 7);
-      const namesAfterAdd = schemaAfterAdd.map((c: any) => c.name);
+      const namesAfterAdd = schemaAfterAdd.map((c) => c.name);
       for (const name of ["Account Name", "Annual Revenue", "Lifecycle Stage", "Tech Capabilities", "Audit Verified", "Renewal Date", "Executive Notes"]) {
         assert(namesAfterAdd.includes(name), `Schema should contain column '${name}', got: ${namesAfterAdd.join(", ")}`);
       }
@@ -463,7 +465,7 @@ async function main() {
     await verifyWrite("delete_database_column", `column ${tempColKey} gone from the schema, the other 7 kept`, async () => {
       const schemaAfterMutations = await readSchema(client, primaryDashId, primaryViewId);
       assertArray(schemaAfterMutations, "get_database_schema after mutations", 7);
-      assert(!schemaAfterMutations.some((c: any) => c.key === tempColKey), `Deleted column ${tempColKey} should not be in schema`);
+      assert(!schemaAfterMutations.some((c) => c.key === tempColKey), `Deleted column ${tempColKey} should not be in schema`);
       assert(!schemaAfterMutations.some((c) => c.name === "Temporary Scratch Column"), "no column named 'Temporary Scratch Column' should remain");
       for (const key of newColumnOrder) columnByKey(schemaAfterMutations, key, "get_database_schema after delete");
     });
@@ -504,7 +506,7 @@ async function main() {
     await verifyWrite("add_database_row", `row ${row1Uuid} stored with all 7 values`, async () => {
       const schema = await readSchema(client, primaryDashId, primaryViewId);
       const rows = await readRows(client, primaryDashId, primaryViewId);
-      const foundRow1 = rows.find((r: any) => r.rowUuid === row1Uuid);
+      const foundRow1 = rows.find((r) => r.rowUuid === row1Uuid);
       assertObject(foundRow1, `row ${row1Uuid} in get_database_rows`);
       assertEqual(foundRow1.namedCells?.["Account Name"], "CyberVanguard Inc.", "namedCells['Account Name']");
       assertRowValues(foundRow1, byKey(row1Values), schema, `row ${row1Uuid}`);
@@ -545,6 +547,8 @@ async function main() {
       rows: batchRowValues.map((values) => ({ create_new_row: true, values })),
     });
     assertEqual(batchRes?.success, true, "batch_put_database_data.success");
+    assertArray(batchRes.createdRowIds, "batch_put_database_data.createdRowIds", batchRowValues.length);
+    assertEqual(new Set(batchRes.createdRowIds).size, batchRowValues.length, "distinct batch row IDs");
 
     await verifyWrite("batch_put_database_data", "3 batch-created rows stored once each with all 7 values", async () => {
       const schema = await readSchema(client, primaryDashId, primaryViewId);
@@ -555,14 +559,15 @@ async function main() {
         resolveNames: true,
       });
       assertArray(readRowsRes?.rows, "get_database_rows.rows", 4);
-      for (const values of batchRowValues) {
+      for (const [index, values] of batchRowValues.entries()) {
         const name = values["Account Name"];
         assert(
-          readRowsRes.rows.some((r: any) => r.namedCells?.["Account Name"] === name),
+          readRowsRes.rows.some((r) => r.namedCells?.["Account Name"] === name),
           `Batch-inserted row '${name}' should be readable`,
         );
-        const matches = readRowsRes.rows.filter((r: any) => r.cells?.[colTextKey] === name);
+        const matches = readRowsRes.rows.filter((r) => r.cells?.[colTextKey] === name);
         assertEqual(matches.length, 1, `rows named '${name}'`);
+        assertEqual(matches[0].rowUuid, batchRes.createdRowIds[index], "batch row ID and creation order");
         assertRowValues(matches[0], byKey(values), schema, `batch row '${name}'`);
       }
 
@@ -590,7 +595,7 @@ async function main() {
         resolveNames: true,
       });
       assertArray(verifyMutationsRes?.rows, "get_database_rows.rows after update", 1);
-      const recheckedRow = verifyMutationsRes.rows.find((r: any) => r.rowUuid === row1Uuid);
+      const recheckedRow = verifyMutationsRes.rows.find((r) => r.rowUuid === row1Uuid);
       assert(
         recheckedRow?.namedCells?.["Account Name"] === updateByNameVal || recheckedRow?.cells?.[colTextKey] === updateByNameVal,
         `Updated 'Account Name' should read back as '${updateByNameVal}', got ${JSON.stringify(recheckedRow?.namedCells?.["Account Name"])}`,
@@ -608,7 +613,7 @@ async function main() {
     assertEqual(updateByKeyRes?.success, true, "update_database_cell (by key).success");
     await verifyWrite("update_database_cell", `row ${row1Uuid} 'Annual Revenue' reads back as the number 1450000`, async () => {
       const rows = await readRows(client, primaryDashId, primaryViewId);
-      const row = rows.find((r: any) => r.rowUuid === row1Uuid);
+      const row = rows.find((r) => r.rowUuid === row1Uuid);
       assertObject(row, `row ${row1Uuid} in get_database_rows`);
       // The tool converts "1450000" to a number for a number column: it must be stored as one.
       assertEqual(row.cells?.[colNumKey], 1450000, `row ${row1Uuid} 'Annual Revenue' after update by key`);
@@ -685,7 +690,7 @@ async function main() {
     assertEqual(moveCardRes?.success, true, "move_kanban_card.success");
     await verifyWrite("move_kanban_card", `row ${row1Uuid} 'Lifecycle Stage' is 'Closed Won'`, async () => {
       const schema = await readSchema(client, primaryDashId, kanbanViewId);
-      const row = (await readRows(client, primaryDashId, kanbanViewId)).find((r: any) => r.rowUuid === row1Uuid);
+      const row = (await readRows(client, primaryDashId, kanbanViewId)).find((r) => r.rowUuid === row1Uuid);
       assertRowValues(row, { [colStatusKey]: "Closed Won" }, schema, `card ${row1Uuid}`);
     });
 
@@ -758,7 +763,7 @@ async function main() {
       assertEqual(db?.title, targetRelDbTitle, "target database title");
       assertEqual(db?.metadata?.description, targetRelDbDescription, "target database metadata.description");
       assertArray(db?.dashboards, "target get_database_detail.data.dashboards", 1);
-      assertObject(db.dashboards.find((d: any) => d?.global_id === targetRelDashId), `dashboard ${targetRelDashId} in target database`);
+      assertObject(db.dashboards.find((d) => d?.global_id === targetRelDashId), `dashboard ${targetRelDashId} in target database`);
       assertObject(viewById(await readViews(client, targetRelDashId), targetRelViewId), `view ${targetRelViewId} in target dashboard`);
     });
 
@@ -770,7 +775,7 @@ async function main() {
     assertString(addProductRes?.rowUuid, "target add_database_row.rowUuid");
     const targetProductRowUuid: string = addProductRes.rowUuid;
     await verifyWrite("add_database_row", `product row ${targetProductRowUuid} stored with Name 'Enterprise Falcon EDR'`, async () => {
-      const row = (await readRows(client, targetRelDashId, targetRelViewId)).find((r: any) => r.rowUuid === targetProductRowUuid);
+      const row = (await readRows(client, targetRelDashId, targetRelViewId)).find((r) => r.rowUuid === targetProductRowUuid);
       assertObject(row, `product row ${targetProductRowUuid} in get_database_rows`);
       assertEqual(row.namedCells?.Name, "Enterprise Falcon EDR", "product row namedCells.Name");
     });
@@ -873,7 +878,7 @@ async function main() {
     // Imports may run as a background job, so allow longer than the default for the row to appear.
     await verifyWrite("import_csv", "imported row 'Omega Defense Systems' / 3400000 present once in the table", async () => {
       const rows = await readRows(client, primaryDashId, primaryViewId);
-      const imported = rows.filter((r: any) => Object.values(r.cells ?? {}).includes("Omega Defense Systems"));
+      const imported = rows.filter((r) => Object.values(r.cells ?? {}).includes("Omega Defense Systems"));
       assertEqual(imported.length, 1, "rows holding the imported 'Omega Defense Systems'");
       assert(
         Object.values(imported[0].cells ?? {}).some((v) => isSameNumber(v, 3400000)),
@@ -906,7 +911,7 @@ async function main() {
       const cloneRows = await readRows(client, cloneDashId, cloneViewId);
       for (const name of [updateByNameVal, ...batchRowValues.map((v) => v["Account Name"])]) {
         assert(
-          cloneRows.some((r: any) => r.namedCells?.["Account Name"] === name),
+          cloneRows.some((r) => r.namedCells?.["Account Name"] === name),
           `clone should hold the copied row '${name}'`,
         );
       }
@@ -942,7 +947,7 @@ async function main() {
       const row = await callTool(client, "add_database_row", { entity: "custom", dashboardId: table.global_id, viewId: secondaryViewId, values: { Action: "Validate secondary table" } });
       await verifyWrite("add_database_row", "secondary table stores a readable row", async () => {
         const rows = await readRows(client, table.global_id, secondaryViewId);
-        assertEqual(rows.find((r: any) => r.rowUuid === row.rowUuid)?.cells?.[key], "Validate secondary table", "secondary row value");
+        assertEqual(rows.find((r) => r.rowUuid === row.rowUuid)?.cells?.[key], "Validate secondary table", "secondary row value");
       });
     }
 

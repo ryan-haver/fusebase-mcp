@@ -3,8 +3,7 @@
  * bridges are cached per token set.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createFusebaseServer } from "../../src/server.js";
 import { bridgeFor } from "../../src/client-factory.js";
 import { fakeClient } from "./helpers/server.js";
@@ -34,11 +33,11 @@ describe("per-session active profile (COR-13)", () => {
     const a = await session([]);
     const b = await session([]);
     await a.callTool({ name: "set_tool_tier", arguments: { tier: "all" } });
-    expect((await a.listTools()).tools).toHaveLength(177);
-    expect((await b.listTools()).tools).toHaveLength(34);
+    expect((await a.listTools()).tools).toHaveLength(200);
+    expect((await b.listTools()).tools).toHaveLength(36);
     await a.callTool({ name: "set_tool_tier", arguments: { tier: "core" } });
-    expect((await a.listTools()).tools).toHaveLength(34);
-    expect((await b.listTools()).tools).toHaveLength(34);
+    expect((await a.listTools()).tools).toHaveLength(36);
+    expect((await b.listTools()).tools).toHaveLength(36);
   });
   it("switching profile in one session does not affect another", async () => {
     const seenA: Array<string | undefined> = [];
@@ -54,7 +53,7 @@ describe("per-session active profile (COR-13)", () => {
     expect(seenB.at(-1)).toBeUndefined();
 
     const profilesB = await b.callTool({ name: "list_agent_profiles", arguments: {} });
-    expect(JSON.parse((profilesB.content as any)[0].text).activeProfile).toBe("default");
+    expect(profilesB.structuredContent).toMatchObject({ activeProfile: "default" });
   });
 });
 

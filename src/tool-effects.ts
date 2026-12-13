@@ -1,5 +1,13 @@
-import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/server";
 const READ_ONLY = new Set([
+  "list_org_groups", "get_group_access",
+  "list_database_row_ids", "list_isolated_store_revisions", "count_isolated_sql_rows",
+  "get_isolated_sql_migration_status",
+  "list_isolated_store_stages",
+  "get_isolated_sql_stats",
+  "describe_isolated_sql_table",
+  "list_portal_blocks",
+  "get_portal_block",
   "query_isolated_sql",
   "check_portal_availability",
   "check_session_health",
@@ -65,6 +73,7 @@ const READ_ONLY = new Set([
   "list_ai_agent_categories",
   "list_ai_agent_threads",
   "list_all_databases",
+  "list_dashboards",
   "list_automation_flows",
   "list_automation_folders",
   "list_automation_pieces",
@@ -82,6 +91,10 @@ const READ_ONLY = new Set([
   "list_task_lists",
   "list_workspaces",
   "search_guides",
+  "search_pages",
+  "search_tools",
+  "list_folder_files",
+  "download_folder_file",
   "search_tasks",
 
   "export_csv", "resolve_database_alias", "select_isolated_sql_rows", "fusebase_poll_mentions",
@@ -90,8 +103,11 @@ const READ_ONLY = new Set([
   "fusebase_cli_logs", "fusebase_cli_secret_list", "fusebase_cli_sidecar_list",
 ]);
 const ADDITIVE = new Set([
+  "stage_portal_page", "create_isolated_store_checkpoint", "attach_gate_file",
+  "create_workspace_tag",
+  "copy_page",
   "create_page", "create_folder", "append_page_content", "upload_file", "create_task",
-  "create_task_list", "create_database", "create_dashboard_table", "create_view", "duplicate_view",
+  "create_database", "create_dashboard_table", "create_view", "duplicate_view",
   "duplicate_database", "add_database_column", "add_database_row", "add_relation_column",
   "add_lookup_column", "link_database_rows", "create_automation_flow", "create_automation_folder",
   "create_isolated_store", "insert_isolated_sql_row", "batch_insert_isolated_sql_rows",
@@ -99,6 +115,7 @@ const ADDITIVE = new Set([
   "fusebase_post_comment", "fusebase_reply_comment", "fusebase_token_create", "fusebase_swarm_init",
 ]);
 const CLOSED_WORLD = new Set([
+  "search_tools",
   "set_tool_tier", "switch_active_profile", "list_agent_profiles", "search_guides", "get_guide", "list_guide_sections",
 ]);
 
@@ -109,7 +126,7 @@ export function toolAnnotations(name: string): ToolAnnotations {
   return {
     readOnlyHint,
     destructiveHint: !readOnlyHint && !ADDITIVE.has(name) && !sessionSetter,
-    idempotentHint: readOnlyHint || sessionSetter,
+    idempotentHint: readOnlyHint || sessionSetter || name === "set_page_favorite" || name === "create_workspace_tag",
     openWorldHint: !CLOSED_WORLD.has(name),
   };
 }

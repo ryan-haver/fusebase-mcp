@@ -1,4 +1,47 @@
+import { z } from "zod";
 import type { OwnedFixture } from "./fixture-journal.js";
+const identifier = z.string().trim().min(1);
+const automation = z.looseObject({
+  id: identifier, displayName: z.string().nullish(),
+  version: z.object({ displayName: z.string().nullish() }).nullish(),
+});
+const token = z.looseObject({
+  revokedAt: z.unknown().optional(), revoked_at: z.unknown().optional(), status: z.string().nullish(),
+  global_id: identifier.nullish(), id: identifier.nullish(), tokenId: identifier.nullish(), name: z.string().nullish(),
+}).transform(t => ({ ...t, tokenId: t.global_id ?? t.id ?? t.tokenId }));
+const tokenPage = z.object({
+  data: z.array(token),
+  pagination: z.object({
+    page: z.number().int().positive(), limit: z.number().int().positive(),
+    total: z.number().int().nonnegative(), total_is_approximate: z.boolean().optional(),
+  }).optional(),
+});
+
+/** Only the service's documented collection is proof. Never take the first arbitrary nested array. */
+function checkedEnvelope(value: unknown) {
+  const parsed = z.looseObject({ success: z.literal(true).optional(), ok: z.literal(true).optional(), error: z.null().optional() }).safeParse(value);
+  if (!parsed.success) throw new Error("Invalid listing envelope. Cannot verify cleanup.");
+  return parsed.data;
+}
+
+export function automationItems(value: unknown) {
+  const items = Array.isArray(value) ? value : checkedEnvelope(value).data;
+  const parsed = z.array(automation).safeParse(items);
+  if (!parsed.success) throw new Error("Invalid automation listing. Cannot verify cleanup.");
+  return parsed.data;
+}
+
+export function listedTokens(value: unknown, page: number, limit: number) {
+  const outer = checkedEnvelope(value);
+  const parsed = tokenPage.safeParse(Array.isArray(outer.data) ? outer : checkedEnvelope(outer.data));
+  if (!parsed.success) throw new Error("Invalid token listing. Cannot verify cleanup.");
+  const { data: items, pagination } = parsed.data;
+  if (pagination && (pagination.page !== page || pagination.limit !== limit)) {
+    throw new Error("Token page does not match requested range. Cannot verify cleanup.");
+  }
+  return { items, total: pagination?.total_is_approximate ? undefined : pagination?.total };
+}
+
 export interface SweepItem extends OwnedFixture { name: string; remove(): Promise<unknown> }
 export function ownedItems(items: SweepItem[], journal: OwnedFixture[]): SweepItem[] {
   return items.filter(item => journal.some(owned => owned.kind === item.kind && owned.id === item.id && owned.workspaceId === item.workspaceId));
@@ -24,7 +67,10 @@ export async function paginate<T>(fetchPage: (offset: number, limit: number) => 
       if (!key || seen.has(key)) throw new Error("Pagination returned missing or repeated identifiers; cleanup cannot be verified");
       seen.add(key); rows.push(row);
     }
-    if (page.total !== undefined && rows.length >= page.total) return rows;
+    if (page.total !== undefined) {
+      if (!Number.isSafeInteger(page.total) || page.total < rows.length) throw new Error("Inconsistent listing total. Cannot verify cleanup.");
+      if (rows.length === page.total) return rows;
+    }
     if (page.items.length < limit) {
       if (page.total !== undefined && rows.length < page.total) throw new Error("Incomplete listing; cleanup cannot be verified");
       return rows;

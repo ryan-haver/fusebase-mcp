@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { registerPrompts } from "../../src/prompts.js";
+import { startServer } from "./helpers/server.js";
 import { FusebaseCliManager } from "../../src/cli-manager.js";
 import { FusebaseClient } from "../../src/client.js";
 
@@ -17,14 +17,25 @@ describe("plugin manifests", () => {
   it.each([".claude-plugin", ".codex-plugin"])("%s/plugin.json is a stdio 'fusebase' server", (dir) => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, dir, "plugin.json"), "utf-8"));
     expect(manifest.name).toBe("fusebase");
-    expect(manifest.server?.transport?.type).toBe("stdio");
+    const isCodex = dir === ".codex-plugin";
+    if (isCodex) expect(manifest.mcpServers).toBe("./mcp.json");
+    const servers = isCodex
+      ? JSON.parse(fs.readFileSync(path.join(ROOT, manifest.mcpServers), "utf-8")).mcpServers
+      : manifest.mcpServers;
+    const root = isCodex ? "${PLUGIN_ROOT}" : "${CLAUDE_PLUGIN_ROOT}";
+    if (isCodex) expect(servers.fusebase.type).toBe("stdio");
+    expect(servers.fusebase).toMatchObject({
+      command: "node",
+      args: [`${root}/dist/index.js`, "--transport", "stdio"],
+      env: { FUSEBASE_READ_ONLY: "true", FUSEBASE_LOCK_PROFILE: "true" },
+    });
   });
 });
 
 describe("prompts", () => {
-  it("registers 17 prompts including the flow recipes", () => {
-    const names: string[] = [];
-    registerPrompts({ prompt: (name: string) => names.push(name) } as any, () => ({}) as any);
+  it("registers 17 prompts including the flow recipes", async () => {
+    const session = await startServer();
+    const names = await session.mcp.listPrompts().then(res => res.prompts.map(p => p.name)).finally(session.close);
     expect(names).toHaveLength(17);
     expect(names).toEqual(expect.arrayContaining(["crm-seed-demo-data", "portal-embedded-app", "fullstack-app-architecture", "token-waste-audit"]));
   });
@@ -82,8 +93,8 @@ describe("FusebaseCliManager argument building", () => {
 
 describe("CRM alias resolution", () => {
   const client = new FusebaseClient({ host: "unit-test.invalid", orgId: "unit-org", cookie: "unit-cookie", autoRefresh: false });
-  (client as any).listAllDatabases = async () => ({
-    data: [{
+  client.listAllDatabases = async () => ({
+    success: true, message: "ok", data: [{
       global_id: "db_crm_1",
       title: "CRM Master",
       dashboards: [
@@ -116,13 +127,13 @@ describe("CRM alias resolution", () => {
 describe("Work / Firecrawl helpers", () => {
   it("creates a thread, executes its message and returns the completed answer for both helpers", async () => {
     const client = new FusebaseClient({ host: "unit-test.invalid", orgId: "unit-org", cookie: "unit-cookie", autoRefresh: false });
-    const calls: Array<{ endpoint: string; body: any }> = [];
-    (client as any).request = async (endpoint: string, options?: RequestInit) => {
+    const calls: Array<{ endpoint: string; body: { text?: string } | null }> = [];
+    Object.assign(client, { request: async (endpoint: string, options?: RequestInit) => {
       calls.push({ endpoint, body: options?.body ? JSON.parse(String(options.body)) : null });
       return endpoint.includes("/agent-messages?")
         ? '{"t":"text","c":"Verified answer"}\n[FULL]{}[!FULLEND]'
         : { id: "mock_thread_123" };
-    };
+    } });
 
     const task = await client.runAiAgentTask("agent_test_1", "Analyze competitor Q3 metrics", { workspaceId: "ws1" });
     expect(task.success).toBe(true);

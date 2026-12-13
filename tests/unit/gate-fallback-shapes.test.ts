@@ -16,28 +16,26 @@ vi.mock("../../src/runtime-data.js", async (importOriginal) => {
 });
 
 import { FusebaseClient } from "../../src/client.js";
+import { FusebaseGateBridge } from "../../src/gate-bridge.js";
 import type { FusebaseTaskListsResponse } from "../../src/types.js";
 import { fakeClient, startServer } from "./helpers/server.js";
 
 type Ops = Record<string, (args: Record<string, unknown>) => unknown>;
 
 function fakeBridge(ops: Ops) {
-  return {
-    hasGate: true,
-    hasDashboards: false,
-    isConfigured: true,
+  return Object.assign(new FusebaseGateBridge({ gateToken: "fixture", useEnvironment: false }), {
     getIdentity: vi.fn(async () => ({ orgId: "o", permissions: [], serverName: "g", serverVersion: "1" })),
     toolCall: vi.fn(async (opId: string, args: Record<string, unknown> = {}) => {
       const op = ops[opId];
       if (!op) throw new Error(`fake bridge: ${opId} not stubbed`);
       return op(args);
     }),
-  };
+  });
 }
 
 function tokenOnlyClient(ops: Ops) {
   const gateBridge = fakeBridge(ops);
-  const client = new FusebaseClient({ host: "unit-test.invalid", orgId: "o", autoRefresh: false, gateBridge: gateBridge as any });
+  const client = new FusebaseClient({ host: "unit-test.invalid", orgId: "o", autoRefresh: false, gateBridge });
   return { client, gateBridge };
 }
 
@@ -170,6 +168,27 @@ describe("Gate fallback errors (COR-16)", () => {
   it("createPage says what Gate returned instead of 'No authentication configured'", async () => {
     const { client } = tokenOnlyClient({ createWorkspaceNote: () => ({ ok: true, data: { note: {} } }) });
     await expect(client.createPage("ws1", "T")).rejects.toThrow(/createWorkspaceNote returned no note id/);
+  });
+
+  it.each([
+    { workspaces: [{ id: "a" }, { title: "Missing" }] },
+    { workspaces: [{ id: "a" }, { id: "a" }] },
+    { workspaces: [{ id: "a", orgId: "wrong" }] },
+    { workspaces: [{ id: "a", orgId: 9 }] },
+  ])("rejects incomplete or inconsistent workspace listings before caching %j", async response => {
+    const { client } = tokenOnlyClient({ listWorkspaces: () => response });
+    await expect(client.listWorkspaces()).rejects.toThrow(/workspace|organization/i);
+    expect(cacheWrites).toHaveLength(0);
+  });
+
+  it.each([
+    { notes: [{ globalId: "good" }, { title: "Missing" }] },
+    { notes: [{ globalId: "good" }, { globalId: "good" }] },
+    { notes: [{ globalId: "good", workspaceId: "ws2" }] },
+    { notes: [{ globalId: "good", parentId: "wrong" }] },
+  ])("validates all entries before returning the first window %j", async response => {
+    const { client } = tokenOnlyClient({ listWorkspaceNotes: () => response });
+    await expect(client.listPages("ws1", { limit: 1 })).rejects.toThrow(/invalid|repeated|workspace|folder/i);
   });
 
   it("listWorkspaces rejects a response without a workspaces array", async () => {

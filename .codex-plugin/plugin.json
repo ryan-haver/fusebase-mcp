@@ -1,17 +1,14 @@
 {
   "name": "fusebase",
-  "version": "2.1.0",
-  "description": "Unofficial, community-maintained MCP server for FuseBase: workspaces, pages (Y.js live content), databases and dashboards, client portals, automations, and Gate PostgreSQL stores. Not affiliated with FuseBase.",
+  "version": "3.0.0-beta.2",
+  "description": "Search FuseBase pages, read notes and inspect database rows with an independent, read-only community plugin.",
   "keywords": [
     "fusebase",
     "mcp",
-    "agent",
-    "swarm",
-    "crm",
-    "collaboration",
-    "yjs",
-    "portal",
-    "activepieces"
+    "search",
+    "documents",
+    "databases",
+    "collaboration"
   ],
   "author": {
     "name": "Ryan Haver",
@@ -20,13 +17,23 @@
   "homepage": "https://github.com/ryan-haver/fusebase-mcp",
   "repository": "https://github.com/ryan-haver/fusebase-mcp",
   "license": "MIT",
-  "server": {
-    "command": "node",
-    "args": [
-      "dist/index.js"
+  "mcpServers": "./mcp.json",
+  "interface": {
+    "displayName": "FuseBase MCP",
+    "shortDescription": "Search workspace pages and read tables",
+    "longDescription": "Search FuseBase pages, read notes and inspect database rows with an independent, read-only community plugin.",
+    "developerName": "Ryan Haver",
+    "category": "Productivity",
+    "capabilities": [
+      "Read"
     ],
-    "transport": {
-      "type": "stdio"
-    }
+    "websiteURL": "https://github.com/ryan-haver/fusebase-mcp",
+    "defaultPrompt": [
+      "Find onboarding pages in FuseBase and summarize the one I choose.",
+      "Show the columns in a FuseBase table before reading its rows."
+    ],
+    "brandColor": "#006E6B",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
   }
 }

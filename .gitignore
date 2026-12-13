@@ -1,6 +1,7 @@
 # Build
 node_modules/
 dist/
+/.fusebase-build-*/
 
 # Secrets & Auth
 .env

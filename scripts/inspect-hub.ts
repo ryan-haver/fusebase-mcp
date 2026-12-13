@@ -9,9 +9,23 @@
  *   npx tsx scripts/inspect-hub.ts [--profile=<profile>]
  */
 
-import { buildClient } from "../src/client-factory.js";
+import { z } from "zod";
+import { publicErrorMessage } from "../src/error-redaction.js";
+import { clientProvider } from "../src/client-factory.js";
 import { loadEnvironment } from "../src/config.js";
-import { loadEncryptedCookie } from "../src/crypto.js";
+
+// Parse only displayable metadata. Never print custom scripts, invitation links or raw responses.
+const flags = z.record(z.string(), z.boolean().optional());
+const portalMetadata = z.object({
+  settings: z.object({
+    name: z.string().nullish(), language: z.string().nullish(), greetingMessage: z.string().nullish(),
+    disableBranding: z.boolean().nullish(), customCode: z.string().nullish(),
+    access: z.object({ portal: flags.nullish() }).nullish(),
+    aiAssistantSettings: z.object({ availability: flags.nullish() }).nullish(),
+  }).nullish(),
+  createdAt: z.number().optional(), lastPublishedAt: z.number().nullish(),
+}).loose();
+const date = (seconds?: number | null) => seconds ? new Date(seconds * 1000).toLocaleString() : "N/A";
 
 async function main() {
   await loadEnvironment();
@@ -20,22 +34,15 @@ async function main() {
 
   console.log(`=== FuseBase Client Hub & Portal Inspector [Profile: ${profile}] ===\n`);
 
-  const loaded = loadEncryptedCookie(profile === "default" ? undefined : profile);
-  if (!loaded?.cookie) {
-    console.error(`❌ No valid encrypted cookie found for profile "${profile}".`);
-    console.error("   Run: npx tsx scripts/auth.ts to authenticate.");
-    process.exit(1);
-  }
-
-  const client = buildClient(profile === "default" ? undefined : profile);
+  const client = await clientProvider(true)(profile);
 
   // 1. Check Portal Feature Availability & Quota
   console.log("--- Checking Portal Availability ---");
   try {
     const avail = await client.checkPortalAvailability();
     console.log(`✅ Portal feature available: ${avail}`);
-  } catch (err: any) {
-    console.log(`⚠️  Could not verify portal quota: ${err.message}`);
+  } catch (err) {
+    console.log(`⚠️  Could not verify portal quota: ${publicErrorMessage(err)}`);
   }
 
   // 2. Query Workspaces
@@ -46,17 +53,18 @@ async function main() {
     for (const ws of workspaces) {
       console.log(`   - [${ws.workspaceId}] "${ws.title}" (Org: ${ws.orgId})`);
     }
-  } catch (err: any) {
-    console.error(`❌ Failed to list workspaces: ${err.message}`);
+  } catch (err) {
+    console.error(`❌ Failed to list workspaces: ${publicErrorMessage(err)}`);
   }
 
   // 3. Query All Client Portals
   console.log("\n--- Querying Client Portals ---");
   try {
-    const portals: any[] = await client.listPortals();
+    const portals = await client.listPortals();
     console.log(`✅ Found ${portals.length} active portal(s):\n`);
 
-    for (const p of portals) {
+    for (const data of portals) {
+      const p = portalMetadata.parse(data);
       console.log(`================================================================`);
       console.log(`Portal ID:      ${p.id} (Global: ${p.globalId})`);
       console.log(`Workspace ID:   ${p.workspaceId}`);
@@ -65,8 +73,8 @@ async function main() {
       console.log(`CNAME Value:    ${p.cnameValue || "None"}`);
       console.log(`CNAME Status:   ${p.cnameStatus || "N/A"}`);
       console.log(`Status:         ${p.status}`);
-      console.log(`Created At:     ${new Date(p.createdAt * 1000).toLocaleString()}`);
-      console.log(`Last Published: ${new Date(p.lastPublishedAt * 1000).toLocaleString()}`);
+      console.log(`Created At:     ${date(p.createdAt)}`);
+      console.log(`Last Published: ${date(p.lastPublishedAt)}`);
       console.log(`Language:       ${p.settings?.language || "en"}`);
       console.log(`Greeting:       "${p.settings?.greetingMessage || ""}"`);
       console.log(`Branding Off:   ${p.settings?.disableBranding ? "Yes (Whitelabeled)" : "No"}`);
@@ -78,35 +86,33 @@ async function main() {
         console.log(`Access Rules:   Anyone: ${acc.anyone}, Clients: ${acc.clients}, Guests: ${acc.guests}, Members: ${acc.members}, Require Email: ${acc.requireClientEmail}`);
       }
 
-      // Custom Injected Scripts
-      if (p.settings?.customCode) {
-        console.log(`\nCustom Script (${p.settings.customCode.length} chars):`);
-        const snippet = p.settings.customCode.split("\n").slice(0, 5).join("\n");
-        console.log(`   ${snippet}...`);
-      }
+      if (p.settings?.customCode) console.log(`Custom script configured (${p.settings.customCode.length} chars)`);
       console.log(`================================================================\n`);
     }
-  } catch (err: any) {
-    console.error(`❌ Failed to list portals: ${err.message}`);
+  } catch (err) {
+    console.error(`❌ Failed to list portals: ${publicErrorMessage(err)}`);
   }
 
   // 4. Query Portal Clients
   console.log("--- Querying Portal Clients ---");
   try {
-    const clients: any = await client.listPortalClients();
+    const clients = await client.listPortalClients();
     if (Array.isArray(clients)) {
       console.log(`✅ Found ${clients.length} portal client(s):`);
       for (const c of clients) {
         console.log(`   - ${c.name || c.email || c.id} (Role: ${c.role || c.userRole || "client"})`);
       }
     } else {
-      console.log(`✅ Portal clients response:`, clients);
+      throw new Error("Unrecognized portal client listing.");
     }
-  } catch (err: any) {
-    console.log(`⚠️  Could not retrieve clients: ${err.message}`);
+  } catch (err) {
+    console.log(`⚠️  Could not retrieve clients: ${publicErrorMessage(err)}`);
   }
 
   console.log("\n=== Inspection Complete ===");
 }
 
-main().catch(console.error);
+main().catch(error => {
+  console.error(publicErrorMessage(error));
+  process.exitCode = 1;
+});

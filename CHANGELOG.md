@@ -2,9 +2,51 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Each release is described in its [GitHub release](https://github.com/ryan-haver/fusebase-mcp/releases).
 
-## Unreleased
+## Unreleased (3.0.0-beta.2)
 
-No changes recorded yet.
+### MCP v2
+
+- Moved the server and both upstream clients from SDK 1.32.2 to the split SDK 2.x packages. The server negotiates `2026-07-28` and supports earlier clients. See [MCP v2 features](docs/MCP-V2.md).
+- Modern HTTP uses a fixed catalog on every POST. Set `FUSEBASE_TOOLS=all` or an explicit allowlist before launch for extended tools. Stdio and earlier HTTP sessions retain tier changes where policy permits. `MCP_TRUSTED_LOCAL_CLIENT` applies only to earlier sessions.
+- Added private cache hints, per-connection feature diagnostics, strict input validation, structured output schemas for all 200 tools, and optional resource links and ID completions. The generated reference now lists required outputs. Variable API responses use stable named fields in structured content.
+- Added a bundled tool explorer, sortable database and page results, row and task resources, workflow skills, reviewed high-impact actions, interactive search and short-lived background reads with cancellation, polling and subscriptions. New settings are documented in [operations](docs/OPERATIONS.md).
+- Added optional OAuth resource-server support with read and write scopes, caller-bound continuations and explicit discovery flags for managed clients. Shared-token deployments keep their existing policy.
+- Added optional HTTP Server Cards and client-driven Events polling for page and view-schema changes. Neither starts an upstream subscription.
+- Added opt-in OpenTelemetry, content version routing headers, input audit counters and resource change notifications. Gateway transport failures preserve ambiguous write outcomes for callers to check.
+- Added client compatibility tests for the original SDK, modern wire requests, isolated production installs, packaged workflows and offline rendering for both apps. Development builds now watch the UI and preserve the last successful build when compilation fails.
+- Web API requests to the same host start at least 200 ms apart, including retries and automation sign-in. Cancelling a queued call releases its place immediately.
+- Reduced repeated work and allocation in long Markdown runs and preserved Unicode characters at chunk boundaries.
+
+## Earlier preview (3.0.0-beta.1)
+
+### Upgrade notes
+
+- The server checks gateway identities even when a tenant is already configured. Resolve conflicting organization IDs before using that profile. A dedicated Gate token takes precedence over the unified fallback for tenant requests.
+- Top-level tool arguments now reject unknown names. Use `search_tools` with the exact name to inspect a tool's schema. Conflicting ID aliases and ambiguous database or column names stop the operation.
+- Gate-only classic page creation and appends now format Markdown through the HTML importer. Use `gateFormat: "text"` for literal input. See [page content](docs/CONTENT.md).
+- `list_databases` uses the dashboard service for all readable tables. `customEntities` is accepted for compatibility and no longer triggers HTML probes. Database operations check the profile's organization.
+- **HTTP defaults changed.** The listener pins one profile and excludes local CLI, browser refresh, token management, unrestricted direct calls, portal invitations, magic links, `attach_gate_file` and disk saves. Review [operations](docs/OPERATIONS.md) before upgrading a shared deployment. Read-only mode also pins the profile. Allowlist and denylist policies suppress prompts and data resources.
+- Disk downloads preserve existing files unless `overwrite: true` is explicit. Page replacement rejects empty content unless `allowEmpty: true` is set. Check returned IDs on partial writes and moves.
+- SQL migration calls preview by default. Applying needs a Gate token, an explicit stage, `dryRun: false` and `confirm: true`. Review the [route-specific rules](docs/TOKEN-ROUTES.md).
+- Use `check_version` with `checkForUpdates: true` for a remote release check. The default returns the installed version offline.
+
+### Added
+
+- Searchable [tool catalog](docs/TOOLS.md), exact schema lookup, focused tool selection and structured results. Generate a 20-tool read-only launch configuration with `--client-config json|codex|vscode|opencode` or use `--starter` directly. New CLI diagnostics include `--doctor`, `--list-tools`, `--json`, `--help` and `--version`.
+- Page search, Unicode-aware chunks and hashes, Gate folder files, page copying, favorites, tags and recoverable Trash. Native Markdown v3 is conditional on upstream availability.
+- Portal draft staging, Gate attachments with separate consent for new public uploads, isolated SQL counts, revision history and confirmed checkpoints.
+- Chunked guides and CSV exports, local prompt and guide completions, native Markdown resources and revision metadata.
+- Targeted database reads, dashboard-wide row IDs, saved filters and sorting, guarded schema edits, generated row UUIDs and batch creation receipts. CSV headers support quoted fields. Swarm task handoffs write status, role and audit changes together.
+- Token routes for group membership and workspace role reviews, directory and portal reads, draft block inspection, Dashboards tables, views, rows and relations, plus isolated store inspection and migration status.
+- Backpressure, metrics, capacity and shutdown handling, metadata-only audit events, cancellation and progress support. Optional stateless HTTP supports replicas without session affinity using a fixed profile and tool policy.
+- A read-only Agent Plugins package, a configurable desktop MCP bundle and updated OpenCode V2 setup. The shared project files now respect the default core tier.
+- Production tarball checks and generated tool documentation, plus local guide search with pagination and opt-in downloads.
+
+### Fixed
+
+- Corrected upstream initialization, streamed responses, independent routing and error handling. Unconfirmed writes require verification before retrying.
+- Protected concurrent editor changes, validated block input before creating pages, and added expected content and schema hashes for guarded edits.
+- Bounded network and attachment reads, added checksums and staged file saves, and corrected CLI and cached credential paths.
 
 ## 2.2.0 — 2026-11-08
 
@@ -35,7 +77,7 @@ Token-only coverage remains partial; cookie/hybrid mode is needed for unsupporte
 - Updated portal creation and invitations to current Gate contracts. Client access must be explicit, existing non-client roles are protected, membership reads are scoped to the portal, and magic-link generation verifies membership.
 - Corrected AI Assistant execution to create a thread, submit a separate message and require a completed response stream. Errors retain the thread ID. URL extraction uses a configured scraping agent; it is not a direct Firecrawl call.
 - Verified hosted deployment/logs, account preference restoration and persisted authentication, portal invitation/email delivery/login, agent execution/continuation and real web retrieval. Added an isolated live agent regression with verified cleanup; scraping is included in write accounting.
-- Pre-remediation validation: 468 passing unit tests, five passing offline stages, 32 focused agent assertions, 43 automation assertions and 15 account assertions. See [live validation](docs/LIVE-VALIDATION.md) for scope, cleanup and remaining upstream/permission limitations.
+- Pre-remediation validation: 468 passing unit tests, five passing offline stages, 32 focused agent assertions, 43 automation assertions and 15 account assertions. See [live validation](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md) for scope, cleanup and remaining upstream/permission limitations.
 
 ### Review remediation
 
@@ -53,7 +95,7 @@ Token-only coverage remains partial; cookie/hybrid mode is needed for unsupporte
 
 Measured token-only coverage, fixes it found, and documentation that states only what's tested. See the [release notes](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v2.1.0).
 
-- Token-only coverage: the live harness can measure which tools work with only Gate and Dashboards tokens (`LIVE_TOKEN_COVERAGE=1`, report with `npm run coverage:tokens`). Results in [docs/TOKEN-COVERAGE.md](docs/TOKEN-COVERAGE.md): 14 of 129 measured tools work without a session cookie. The README badge that claimed 100% parity now shows the measured figure.
+- Token-only coverage: the live harness can measure which tools work with only Gate and Dashboards tokens (`LIVE_TOKEN_COVERAGE=1`, report with `npm run coverage:tokens`). Results in [docs/TOKEN-COVERAGE.md](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TOKEN-COVERAGE.md): 14 of 129 measured tools work without a session cookie. The README badge that claimed 100% parity now shows the measured figure.
 - Fixed, found by that measurement:
   - `list_pages` ignored the folder in token mode and returned the top-level pages instead.
   - `resolve_database_alias` answered "not found" when it couldn't read the database list; it now reports the error.

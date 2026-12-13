@@ -31,7 +31,9 @@ export function apiPath(strings: TemplateStringsArray, ...values: unknown[]): st
           `(after "${strings.slice(0, i + 1).join("…")}")`,
       );
     }
-    out += encodeURIComponent(String(value)) + strings[i + 1];
+    const segment = String(value);
+    if (segment === "." || segment === "..") throw new Error(`apiPath: path parameter #${i + 1} must be an identifier.`);
+    out += encodeURIComponent(segment) + strings[i + 1];
   }
   return out;
 }

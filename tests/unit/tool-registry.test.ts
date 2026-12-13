@@ -21,21 +21,36 @@ afterEach(async () => {
 });
 
 describe("tool tiers", () => {
-  it("registers 34 core tools and 177 after set_tool_tier(all), with unique names", async () => {
+  it("preserves the created app page id and recovery advice when a write throws", async () => {
+    const createPage = vi.fn(async () => ({ globalId: "created", title: "Test" }));
+    session = await startServer(fakeClient({ createPage }), { tier: "all" });
+    const args = { workspaceId: "ws", title: "Test", appUrl: "invalid" };
+    expect((await session.callText("create_interactive_app_page", args)).isError).toBe(true);
+    expect(createPage).not.toHaveBeenCalled();
+    vi.mocked(writeContentViaWebSocket).mockRejectedValueOnce(new Error("Timeout token=hidden"));
+    const result = await session.callText("create_interactive_app_page", { ...args, appUrl: "https://example.test/" });
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("hidden");
+    expect(JSON.parse(result.text)).toMatchObject({ id: "created", contentWritten: false, recovery: expect.stringContaining("Page created") });
+  });
+
+  it("registers 36 core tools and 200 after set_tool_tier(all), with unique names", async () => {
     session = await startServer();
-    expect((await session.mcp.listTools()).tools).toHaveLength(34);
+    expect((await session.mcp.listTools()).tools).toHaveLength(36);
     const res = await session.callText("set_tool_tier", { tier: "all" });
     expect(res.isError).toBe(false);
-    const names = (await session.mcp.listTools()).tools.map((t) => t.name);
-    expect(names).toHaveLength(177);
-    expect(new Set(names).size).toBe(177);
+    const { tools } = await session.mcp.listTools();
+    const names = tools.map(t => t.name);
+    expect(tools.filter(t => !t.outputSchema).map(t => t.name)).toEqual([]);
+    expect(names).toHaveLength(200);
+    expect(new Set(names).size).toBe(200);
   });
 
   it("is idempotent when set_tool_tier(all) is called twice", async () => {
     session = await startServer();
     await session.callText("set_tool_tier", { tier: "all" });
     await session.callText("set_tool_tier", { tier: "all" });
-    expect((await session.mcp.listTools()).tools).toHaveLength(177);
+    expect((await session.mcp.listTools()).tools).toHaveLength(200);
   });
 
   // Regression: a tier change must publish one notification, not one per tool.
@@ -51,19 +66,19 @@ describe("tool tiers", () => {
     session = await startServer();
     await session.callText("set_tool_tier", { tier: "all" });
     await session.callText("set_tool_tier", { tier: "core" });
-    expect((await session.mcp.listTools()).tools).toHaveLength(34);
+    expect((await session.mcp.listTools()).tools).toHaveLength(36);
   });
 
   it("rejects disabled extended tools and re-enables them without duplicate registrations", async () => {
     const getOrgUsage = vi.fn(async () => ({ used: 1 }));
     session = await startServer(fakeClient({ getOrgUsage }), { tier: "all" });
     await session.callText("set_tool_tier", { tier: "core" });
-    expect((await session.callText("get_org_usage")).isError).toBe(true);
+    await expect(session.callText("get_org_usage")).rejects.toMatchObject({ code: -32602, message: "Tool get_org_usage disabled" });
     expect(getOrgUsage).not.toHaveBeenCalled();
     await session.callText("set_tool_tier", { tier: "all" });
     expect((await session.callText("get_org_usage")).isError).toBe(false);
     expect(getOrgUsage).toHaveBeenCalledTimes(1);
-    expect((await session.mcp.listTools()).tools).toHaveLength(177);
+    expect((await session.mcp.listTools()).tools).toHaveLength(200);
   });
 
   it("sends one notification in either direction and none for a no-op", async () => {
@@ -78,8 +93,8 @@ describe("tool tiers", () => {
   it("describes set_tool_tier with the real tool counts (MCP-5)", async () => {
     session = await startServer();
     const tool = (await session.mcp.listTools()).tools.find((t) => t.name === "set_tool_tier");
-    expect(tool?.description).toContain("34");
-    expect(tool?.description).toContain("177");
+    expect(tool?.description).toContain("36");
+    expect(tool?.description).toContain("200");
   });
 });
 
@@ -114,10 +129,10 @@ describe("tool annotations", () => {
 });
 
 describe("resources and prompts", () => {
-  it("lists 4 static resources, 6 templates and 17 prompts", async () => {
+  it("lists four static resources, two apps, four workflow guides, ten templates and 17 prompts", async () => {
     session = await startServer();
-    expect((await session.mcp.listResources()).resources).toHaveLength(4);
-    expect((await session.mcp.listResourceTemplates()).resourceTemplates).toHaveLength(6);
+    expect((await session.mcp.listResources()).resources).toHaveLength(10);
+    expect((await session.mcp.listResourceTemplates()).resourceTemplates).toHaveLength(10);
     expect((await session.mcp.listPrompts()).prompts).toHaveLength(17);
   });
 
@@ -173,9 +188,9 @@ describe("download_attachment (SEC-2)", () => {
       if (opts.toFile) {
         fs.mkdirSync(path.dirname(opts.toFile), { recursive: true });
         fs.writeFileSync(opts.toFile, "payload");
-        return { base64: "", mime: "application/octet-stream", size: 7, savedPath: opts.toFile };
+        return { base64: "", mime: "application/octet-stream", size: 7, sha256: "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5", savedPath: opts.toFile };
       }
-      return { base64: Buffer.from("payload").toString("base64"), mime: "application/octet-stream", size: 7 };
+      return { base64: Buffer.from("payload").toString("base64"), mime: "application/octet-stream", size: 7, sha256: "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5" };
     },
   });
 
@@ -250,7 +265,7 @@ describe("page writes in token-only mode (COR-12)", () => {
     session = await startServer(client);
     const res = await session.callText("update_page_content", { workspaceId: "ws", pageId: "p", markdown: "# Hi", replace: false });
     expect(res.isError).toBe(false);
-    expect((client as any).appendPageContent).toHaveBeenCalledWith("ws", "p", { markdown: "# Hi" });
+    expect(client.appendPageContent).toHaveBeenCalledWith("ws", "p", { markdown: "# Hi" });
     expect(writeContentViaWebSocket).not.toHaveBeenCalled();
   });
 
@@ -260,7 +275,7 @@ describe("page writes in token-only mode (COR-12)", () => {
     const res = await session.callText("create_page", { workspaceId: "ws", title: "T", markdown: "# Hi" });
     expect(res.isError).toBe(false);
     expect(JSON.parse(res.text).contentWritten).toBe(true);
-    expect((client as any).appendPageContent).toHaveBeenCalledWith("ws", "new", { markdown: "# Hi" });
+    expect(client.appendPageContent).toHaveBeenCalledWith("ws", "new", { markdown: "# Hi", preparedGate: { format: "html", content: "<h1>Hi</h1>" } });
   });
 
   it("reports create_page as an error when the content could not be written", async () => {
@@ -301,12 +316,12 @@ describe("isolated SQL writes need an explicit stage (COR-11)", () => {
 describe("check_session_health (COR-19)", () => {
   // A profile with no stored files keeps the test hermetic (no real data/ credentials).
   const args = { profile: "unit-test-no-such-profile" };
-  const bridge = (identity: () => Promise<unknown>) => ({ isConfigured: true, getIdentity: identity });
+  const bridge = (identity: () => Promise<unknown>) => ({ isConfigured: true, hasGate: true, whoami: identity });
 
   it("does not report a working web session as expired when the Gate token is bad", async () => {
     session = await startServer(fakeClient({
       gateBridge: bridge(async () => { throw new Error("UNAUTHORIZED: Invalid token"); }),
-      listWorkspaces: async () => [{ workspaceId: "ws1" }, { workspaceId: "ws2" }],
+      listWebWorkspaces: async () => [{ workspaceId: "ws1" }, { workspaceId: "ws2" }],
     }));
     const res = JSON.parse((await session.callText("check_session_health", args)).text);
     expect(res.authenticated).toBe(true);
@@ -319,7 +334,7 @@ describe("check_session_health (COR-19)", () => {
   it("reports EXPIRED only when every configured route fails", async () => {
     session = await startServer(fakeClient({
       gateBridge: bridge(async () => { throw new Error("UNAUTHORIZED"); }),
-      listWorkspaces: async () => { throw new Error("401 Unauthorized"); },
+      listWebWorkspaces: async () => { throw new Error("401 Unauthorized"); },
     }));
     const res = JSON.parse((await session.callText("check_session_health", args)).text);
     expect(res.authenticated).toBe(false);

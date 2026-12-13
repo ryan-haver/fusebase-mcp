@@ -28,7 +28,7 @@ async function expectToolError(fn: () => Promise<unknown>, what: string): Promis
 }
 
 async function main() {
-  const client = await connectMcp("test-token-direct", { tier: "all" });
+  const client = await connectMcp("test-token-direct", { tier: "all", fullCatalog: true });
   try {
     console.log("1. fusebase_gate_whoami");
     const whoami = await callTool(client, "fusebase_gate_whoami");

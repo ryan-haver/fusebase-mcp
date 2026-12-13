@@ -19,6 +19,7 @@
  */
 
 import { execFileSync } from "child_process";
+import { version } from "./version.js";
 
 export type SecretReader = (ref: string) => string;
 
@@ -74,20 +75,13 @@ export function resolveSecretReferences(
         cache.set(value, secret);
       }
       env[name] = secret;
-    } catch (err) {
+    } catch {
       delete env[name];
       failed.push(name);
-      const detail = err instanceof Error ? firstLine(err.message) : "unknown error";
-      console.error(`[fusebase] Could not read ${name} from 1Password (${detail}). Is \`op\` installed and signed in?`);
+      console.error(`[fusebase] Could not read ${name} from 1Password. Check CLI sign-in and access.`);
     }
   }
   return failed;
-}
-
-function firstLine(message: string): string {
-  // execFileSync errors include the command and stderr; keep it short.
-  const stderrLine = message.split("\n").map((l) => l.trim()).find((l) => /^\[ERROR\]/.test(l));
-  return (stderrLine ?? message.split("\n")[0]).slice(0, 200);
 }
 
 // ─── 1Password Environments ─────────────────────────────────────
@@ -98,7 +92,7 @@ export type EnvironmentFetcher = (environmentId: string, serviceAccountToken: st
 /** Read an Environment with the 1Password SDK (loaded only when an Environment is configured). */
 export const sdkFetchEnvironment: EnvironmentFetcher = async (environmentId, serviceAccountToken) => {
   const { createClient } = await import("@1password/sdk");
-  const client = await createClient({ auth: serviceAccountToken, integrationName: "fusebase-mcp", integrationVersion: "1.0.0" });
+  const client = await createClient({ auth: serviceAccountToken, integrationName: "fusebase-mcp", integrationVersion: version });
   const { variables } = await client.environments.getVariables(environmentId);
   return variables;
 };
@@ -107,8 +101,7 @@ export const sdkFetchEnvironment: EnvironmentFetcher = async (environmentId, ser
  * Load the variables of the 1Password Environment named by FUSEBASE_OP_ENVIRONMENT_ID, read with
  * the service account in FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN. Variables already set in the real
  * environment win; `overridable` names (values that came from .env files) are replaced.
- * Returns the names loaded. Failures are logged, never thrown: the server then runs with
- * whatever else is configured.
+ * Returns names only. Startup checks the loaded marker before using any fallback credentials.
  */
 export async function loadOnePasswordEnvironment(
   env: NodeJS.ProcessEnv = process.env,
@@ -128,17 +121,44 @@ export async function loadOnePasswordEnvironment(
     const variables = await (options.fetch ?? sdkFetchEnvironment)(environmentId, token);
     const loaded: string[] = [];
     for (const { name, value } of variables) {
-      if (!name || value === undefined) continue;
-      if (env[name] && !options.overridable?.has(name)) continue; // the real environment wins
+      if (!name || value === undefined || !isServerSetting(name)) continue;
+      if (env[name] !== undefined && !options.overridable?.has(name)) continue; // the real environment wins
       env[name] = value;
       loaded.push(name);
     }
     env.FUSEBASE_OP_ENVIRONMENT_LOADED = environmentId;
-    console.error(`[fusebase] Loaded ${loaded.length} variable(s) from 1Password Environment: ${loaded.join(", ") || "(none)"}`);
+    console.error(`[fusebase] Loaded ${loaded.length} settings from 1Password.`);
     return loaded;
-  } catch (err) {
-    const detail = err instanceof Error ? firstLine(err.message) : String(err).slice(0, 200);
-    console.error(`[fusebase] Could not load 1Password Environment ${environmentId} (${detail}).`);
+  } catch {
+    console.error("[fusebase] Could not load 1Password Environment. Verify service account access.");
     return [];
   }
+}
+
+function isServerSetting(name: string) {
+  return /^(?:(?:FUSEBASE_|MCP_|GATE_MCP_|DASHBOARDS_MCP_)[A-Z0-9_]+|PORT)$/.test(name);
+}
+
+function requireReferences(env: NodeJS.ProcessEnv, read: SecretReader, names: string[]) {
+  const failed = resolveSecretReferences(env, read, names);
+  if (failed.length) throw new Error(`Could not resolve configured 1Password settings: ${failed.join(", ")}. Check access and restart.`);
+}
+
+/** Resolve only settings belonging to this server. A missing configured source must never
+ * silently select different credentials or remove an operator's tool policy. */
+export async function configureSecrets(
+  env: NodeJS.ProcessEnv, overridable: ReadonlySet<string>,
+  read = opRead, fetchEnvironment?: EnvironmentFetcher,
+) {
+  requireReferences(env, read, ["FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN"]);
+  const id = env.FUSEBASE_OP_ENVIRONMENT_ID?.trim();
+  await loadOnePasswordEnvironment(env, { overridable, fetch: fetchEnvironment });
+  if (id && env.FUSEBASE_OP_ENVIRONMENT_LOADED !== id) {
+    throw new Error("The configured 1Password Environment is unavailable. Check the service account and restart.");
+  }
+  requireServerReferences(env, read);
+}
+
+export function requireServerReferences(env: NodeJS.ProcessEnv, read = opRead) {
+  requireReferences(env, read, Object.keys(env).filter(isServerSetting));
 }

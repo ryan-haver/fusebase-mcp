@@ -1,11 +1,11 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse } from "./helpers.js";
 import { FusebaseCliManager } from "../cli-manager.js";
 
-export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient: (profile?: string) => FusebaseClient): void {
+export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient: ClientProvider): void {
   // === FuseBase CLI & Hosted Apps ===
 
   registerAnnotatedTool(server,
@@ -15,11 +15,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async () => {
       try {
         const status = await FusebaseCliManager.getStatus();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(status, null, 2) },
-          ],
-        };
+        return jsonResponse(status, "status");
       } catch (error) {
         return errorResult(error);
       }
@@ -38,7 +34,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async (options) => {
       try {
         const result = await FusebaseCliManager.update(options);
-        return { isError: !result.success, content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        return { ...jsonResponse(result), isError: !result.success };
       } catch (error) { return errorResult(error); }
     },
   );
@@ -59,11 +55,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
         if (orgId) args.push("--org", orgId);
         if (forceDirty) args.push("--force-dirty");
         const res = await FusebaseCliManager.executeCommand("init", args, cwd, 300000);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -82,11 +74,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
         const args = ["list"];
         if (environment) args.push("--env", environment);
         const res = await FusebaseCliManager.executeCommand("app", args, cwd);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -103,11 +91,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ cwd, environment }) => {
       try {
         const res = await FusebaseCliManager.executeCommand("deploy", environment ? ["--env", environment] : [], cwd, 300000);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -130,11 +114,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appPath, name, image, port, tier, env, secrets, cwd }) => {
       try {
         const res = await FusebaseCliManager.addSidecar(appPath, name, image, { port, tier, env, secrets, cwd });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -151,11 +131,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appPath, cwd }) => {
       try {
         const res = await FusebaseCliManager.listSidecars(appPath, cwd);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -173,11 +149,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appPath, name, cwd }) => {
       try {
         const res = await FusebaseCliManager.removeSidecar(appPath, name, cwd);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -196,11 +168,8 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appPath, key, description, cwd }) => {
       try {
         const res = await FusebaseCliManager.createSecret(appPath, key, description, cwd);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { isError: !res.success, structuredContent: { success: res.success, exitCode: res.exitCode },
+          content: [{ type: "text" as const, text: JSON.stringify(res) }] };
       } catch (error) {
         return errorResult(error);
       }
@@ -217,12 +186,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appPath, cwd }) => {
       try {
         const res = await FusebaseCliManager.listSecrets(appPath, cwd);
-        return {
-          isError: !res.success,
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -241,11 +205,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appPath, lines, type, cwd }) => {
       try {
         const res = await FusebaseCliManager.getLogs(appPath, { lines, type, cwd });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }
@@ -269,12 +229,7 @@ export function registerFusebaseCliHostedAppsTools(server: McpServer, _getClient
     async ({ appIdOrPath, ...options }) => {
       try {
         const res = await FusebaseCliManager.updateApp(appIdOrPath, options);
-        return {
-          isError: !res.success,
-          content: [
-            { type: "text" as const, text: JSON.stringify(res, null, 2) },
-          ],
-        };
+        return { ...jsonResponse(res), isError: !res.success };
       } catch (error) {
         return errorResult(error);
       }

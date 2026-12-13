@@ -3,66 +3,12 @@ import * as fs from "fs";
 import * as path from "path";
 import { execSync } from "child_process";
 import { fileURLToPath } from "url";
-import { registerCoreTools } from "../src/tools/core-tools.js";
-import { registerExtendedTools } from "../src/tools/extended-tools.js";
+import { toolReference } from "./lib/tool-reference.js";
 import { loadGuideIndex } from "../src/guide-loader.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-interface ToolInfo {
-  name: string;
-  description: string;
-  tier: "core" | "extended";
-  category: string;
-  parameters: string[];
-}
-
-const rawTools: Array<{ name: string; description?: string; schema?: any; tier: "core" | "extended" }> = [];
-
-function createMockServer(tier: "core" | "extended") {
-  return {
-    registerTool: (name: string, config: { description?: string; inputSchema?: any }) => {
-      const { description, inputSchema: schema } = config;
-      rawTools.push({ name, description, schema, tier });
-    },
-  } as any;
-}
-
-const mockCore = createMockServer("core");
-registerCoreTools(mockCore, () => ({} as any), {
-  setToolTier: () => {},
-  isExtendedToolsEnabled: () => false,
-  setActiveProfile: () => {},
-  getActiveProfile: () => undefined,
-});
-
-const mockExt = createMockServer("extended");
-registerExtendedTools(mockExt, () => ({} as any));
-
-function categorizeTool(name: string): string {
-  if (name.includes("workspace") || name.includes("org_") || name.includes("usage") || name.includes("members")) return "Workspaces & Org";
-  if (name.includes("folder") || name.includes("labels")) return "Folders & Taxonomy";
-  if (name.includes("page") || name.includes("note_tags") || name.includes("content")) return "Pages & Collaborative Y.js";
-  if (name.includes("tag") || name.includes("file") || name.includes("attachment")) return "Tags, Files & Attachments";
-  if (name.includes("comment") || name.includes("mention") || name.includes("activity")) return "Comments, Threads & Mentions";
-  if (name.includes("task")) return "Tasks & Projects";
-  if (name.includes("database") || name.includes("view") || name.includes("column") || name.includes("row") || name.includes("relation") || name.includes("lookup") || name.includes("csv") || name.includes("dashboard")) return "Databases & Relations";
-  if (name.includes("portal")) return "Client Portals & Clients";
-  if (name.includes("automation")) return "ActivePieces Automations";
-  if (name.includes("token") || name.includes("gate_") || name.includes("direct_tool")) return "Direct Gate & Dashboards Tokens";
-  if (name.includes("work_")) return "FuseBase Work, Firecrawl & n8n";
-  if (name.includes("swarm") || name.includes("kanban") || name.includes("agent") || name.includes("ai_")) return "AI Assistant, Personas & Swarm";
-  if (name.includes("cli") || name.includes("interactive_app")) return "Developer CLI & Hosted Apps";
-  return "Diagnostics, Preferences & Guides";
-}
-
-const categorizedTools: ToolInfo[] = rawTools.map((t) => ({
-  name: t.name,
-  description: t.description || "FuseBase MCP operation",
-  tier: t.tier,
-  category: categorizeTool(t.name),
-  parameters: Object.keys(t.schema || {}),
-}));
+const { tools: categorizedTools } = await toolReference();
 
 // Git info
 let gitCommit = "unknown";
@@ -90,7 +36,7 @@ try {
   run = JSON.parse(fs.readFileSync(resultsPath, "utf-8"));
   recorded = run?.stages ?? {};
 } catch {
-  console.warn(`No recorded test results at ${resultsPath}; run npm run test:all first. Publishing no test figures.`);
+  console.warn(`No recorded test results at ${resultsPath}; run npm run test:offline first. Publishing no test figures.`);
 }
 
 const evidenceStatus = evidenceState(run, source);
@@ -176,5 +122,10 @@ fs.writeFileSync(outputPath, JSON.stringify(projectStatusData, null, 2), "utf-8"
 console.log(`✅ Generated project status data:`);
 console.log(`   - Output: ${outputPath}`);
 console.log(`   - Total Tools: ${projectStatusData.summary.totalTools} (${projectStatusData.summary.coreTools} Core, ${projectStatusData.summary.extendedTools} Extended)`);
-console.log(`   - Test stages: ${testSuites.length} recorded (${passedAssertions}/${totalAssertions} assertions passed)`);
+const recordedTotals = testSuites.reduce((a, s) => ({
+  passed: a.passed + (s.assertionsPassed ?? 0), total: a.total + (s.assertionsTotal ?? 0),
+}), { passed: 0, total: 0 });
+console.log(`   - Selected stages: ${testSuites.length} (${evidenceStatus} evidence)`);
+if (recordedTotals.total) console.log(`   - Recorded assertions passed: ${recordedTotals.passed}/${recordedTotals.total}`);
+if (!current) console.log("   - Release totals withheld until a complete run on the current clean commit.");
 console.log(`   - Git Commit: ${gitCommit} (${gitBranch})`);

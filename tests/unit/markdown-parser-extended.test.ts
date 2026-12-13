@@ -1,18 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { markdownToSchema, parseInline } from "../../src/markdown-parser.js";
-import type { ContentBlock, InlineSegment } from "../../src/content-schema.js";
+import type { ContentBlock, InlineSegment, TableCell } from "../../src/content-schema.js";
 
 const text = (segs: InlineSegment[] | undefined): string => (segs ?? []).map((s) => s.text ?? "").join("");
-const only = (md: string): any => {
+function blockOf<T extends ContentBlock["type"]>(block: ContentBlock, type: T): Extract<ContentBlock, { type: T }> {
+  if (block.type !== type) throw new Error(`Expected ${type}, received ${block.type}.`);
+  return block as Extract<ContentBlock, { type: T }>;
+}
+
+function cellOf<T extends "text" | "checkbox" | "currency" | "number">(cell: TableCell | null | undefined, type: T) {
+  if (cell?.cellType !== type) throw new Error(`Expected ${type} cell, received ${cell?.cellType}.`);
+  return cell as Extract<TableCell, { cellType: T }>;
+}
+
+const only = (md: string) => {
   const blocks = markdownToSchema(md);
   expect(blocks).toHaveLength(1);
   return blocks[0];
 };
-const table = (md: string): any => markdownToSchema(md).find((b) => b.type === "table");
+const table = (md: string) => blockOf(only(md), "table");
 
 describe("headings", () => {
   it("maps H1–H3 to levels 1–3", () => {
-    const blocks = markdownToSchema("# One\n## Two\n### Three") as any[];
+    const blocks = markdownToSchema("# One\n## Two\n### Three").map(b => blockOf(b, "heading"));
     expect(blocks.map((b) => [b.type, b.level, text(b.children)])).toEqual([
       ["heading", 1, "One"],
       ["heading", 2, "Two"],
@@ -21,13 +31,13 @@ describe("headings", () => {
   });
 
   it("maps H4–H6 to level 3", () => {
-    const blocks = markdownToSchema("#### Four\n##### Five\n###### Six") as any[];
+    const blocks = markdownToSchema("#### Four\n##### Five\n###### Six").map(b => blockOf(b, "heading"));
     expect(blocks.map((b) => b.level)).toEqual([3, 3, 3]);
     expect(text(blocks[2].children)).toBe("Six");
   });
 
   it("keeps inline formatting in headings", () => {
-    expect(only("## A **bold** word").children).toEqual([{ text: "A " }, { text: "bold", bold: true }, { text: " word" }]);
+    expect(blockOf(only("## A **bold** word"), "heading").children).toEqual([{ text: "A " }, { text: "bold", bold: true }, { text: " word" }]);
   });
 });
 
@@ -82,7 +92,7 @@ describe("inline formatting", () => {
   });
 
   it("resolves reference-style links", () => {
-    expect(only("See [docs][d].\n\n[d]: https://docs.io").children).toEqual([
+    expect(blockOf(only("See [docs][d].\n\n[d]: https://docs.io"), "paragraph").children).toEqual([
       { text: "See " },
       { text: "docs", link: "https://docs.io" },
       { text: "." },
@@ -120,7 +130,7 @@ describe("inline formatting", () => {
   });
 
   it("turns hard breaks and <br> into newlines", () => {
-    expect(text(only("one  \ntwo\\\nthree<br>four").children)).toBe("one\ntwo\nthree\nfour");
+    expect(text(blockOf(only("one  \ntwo\\\nthree<br>four"), "paragraph").children)).toBe("one\ntwo\nthree\nfour");
   });
 
   it("joins soft-wrapped lines into one paragraph (CON-7)", () => {
@@ -146,7 +156,7 @@ describe("images", () => {
   });
 
   it("keeps a linked badge image as a link", () => {
-    expect(only("[![build](https://b.io/badge.svg)](https://ci.io)").children).toEqual([
+    expect(blockOf(only("[![build](https://b.io/badge.svg)](https://ci.io)"), "paragraph").children).toEqual([
       { text: "build", link: "https://ci.io" },
     ]);
   });
@@ -167,23 +177,23 @@ describe("lists", () => {
   });
 
   it("parses numbered lists (start number is not representable in the IR)", () => {
-    const list = only("3. three\n4. four");
+    const list = blockOf(only("3. three\n4. four"), "list");
     expect(list.style).toBe("number");
-    expect(list.items.map((i: any) => text(i.children))).toEqual(["three", "four"]);
+    expect(list.items.map(i => text(i.children))).toEqual(["three", "four"]);
   });
 
   it("handles tab indentation (CON-7)", () => {
-    const list = only("- a\n\t- b");
-    expect(list.items.map((i: any) => i.indent)).toEqual([0, 1]);
+    const list = blockOf(only("- a\n\t- b"), "list");
+    expect(list.items.map(i => i.indent)).toEqual([0, 1]);
   });
 
   it("joins list continuation lines into the item (CON-7)", () => {
-    const list = only("- first line\n  continued here\n- second");
-    expect(list.items.map((i: any) => text(i.children))).toEqual(["first line continued here", "second"]);
+    const list = blockOf(only("- first line\n  continued here\n- second"), "list");
+    expect(list.items.map(i => text(i.children))).toEqual(["first line continued here", "second"]);
   });
 
   it("keeps a lazy continuation line in the item", () => {
-    const list = only("- item\nlazy");
+    const list = blockOf(only("- item\nlazy"), "list");
     expect(text(list.items[0].children)).toBe("item lazy");
   });
 
@@ -199,17 +209,17 @@ describe("lists", () => {
   });
 
   it("keeps nested task items in one checklist", () => {
-    const list = only("- [ ] parent\n  - [x] child");
+    const list = blockOf(only("- [ ] parent\n  - [x] child"), "checklist");
     expect(list.type).toBe("checklist");
-    expect(list.items.map((i: any) => [text(i.children), i.checked])).toEqual([
+    expect(list.items.map(i => [text(i.children), i.checked])).toEqual([
       ["parent", false],
       ["child", true],
     ]);
   });
 
   it("splits a bullet list with a nested numbered list into blocks of one style", () => {
-    const blocks = markdownToSchema("- a\n  1. one\n- b") as any[];
-    expect(blocks.map((b) => [b.style, b.items.map((i: any) => [text(i.children), i.indent])])).toEqual([
+    const blocks = markdownToSchema("- a\n  1. one\n- b").map(b => blockOf(b, "list"));
+    expect(blocks.map((b) => [b.style, b.items.map(i => [text(i.children), i.indent])])).toEqual([
       ["bullet", [["a", 0]]],
       ["number", [["one", 1]]],
       ["bullet", [["b", 0]]],
@@ -217,7 +227,7 @@ describe("lists", () => {
   });
 
   it("keeps a code block inside a list item", () => {
-    const blocks = markdownToSchema("- item\n\n  ```js\n  x()\n  ```\n- next") as any[];
+    const blocks = markdownToSchema("- item\n\n  ```js\n  x()\n  ```\n- next");
     expect(blocks.map((b) => b.type)).toEqual(["list", "code", "list"]);
     expect(blocks[1]).toEqual({ type: "code", language: "js", code: "x()" });
   });
@@ -281,13 +291,13 @@ describe("code and dividers", () => {
 describe("tables", () => {
   it("parses alignment into text cells", () => {
     const t = table("| L | C | R |\n|:--|:-:|--:|\n| a | b | c |");
-    expect(t.rows[0].cells.map((c: any) => c.align)).toEqual([undefined, "center", "right"]);
+    expect(t.rows[0].cells.map(c => cellOf(c, "text").align)).toEqual([undefined, "center", "right"]);
   });
 
   it("handles escaped pipes in cells (CON-7)", () => {
     const t = table("| Expr |\n|---|\n| a \\| b |\n| `x \\| y` |");
-    expect(text(t.rows[0].cells[0].children)).toBe("a | b");
-    expect(t.rows[1].cells[0].children).toEqual([{ text: "x | y", code: true }]);
+    expect(text(cellOf(t.rows[0].cells[0], "text").children)).toBe("a | b");
+    expect(cellOf(t.rows[1].cells[0], "text").children).toEqual([{ text: "x | y", code: true }]);
   });
 
   it("detects single-column tables (CON-7)", () => {
@@ -298,7 +308,7 @@ describe("tables", () => {
 
   it("keeps inline formatting in text cells", () => {
     const t = table("| A |\n|---|\n| **bold** [l](https://l.io) |");
-    expect(t.rows[0].cells[0].children).toEqual([
+    expect(cellOf(t.rows[0].cells[0], "text").children).toEqual([
       { text: "bold", bold: true },
       { text: " " },
       { text: "l", link: "https://l.io" },
@@ -308,7 +318,7 @@ describe("tables", () => {
   it("infers number columns only when every value round-trips", () => {
     const t = table("| N |\n|---|\n| 42 |\n| -3.5 |\n| 1,234 |");
     expect(t.columns[0].type).toBe("number");
-    expect(t.rows.map((r: any) => r.cells[0].value)).toEqual([42, -3.5, 1234]);
+    expect(t.rows.map(r => cellOf(r.cells[0], "number").value)).toEqual([42, -3.5, 1234]);
   });
 
   it.each([
@@ -321,13 +331,13 @@ describe("tables", () => {
   ])("keeps a column as text when a value would lose information (%s)", (_label, value) => {
     const t = table(`| V |\n|---|\n| 7 |\n| ${value} |`);
     expect(t.columns[0].type).toBe("text");
-    expect(text(t.rows[1].cells[0].children)).toBe(value);
+    expect(text(cellOf(t.rows[1].cells[0], "text").children)).toBe(value);
   });
 
   it("infers currency columns", () => {
     const t = table("| Price |\n|---|\n| $1,200.50 |\n| -$3 |");
     expect(t.columns[0].type).toBe("currency");
-    expect(t.rows.map((r: any) => r.cells[0].value)).toEqual([1200.5, -3]);
+    expect(t.rows.map(r => cellOf(r.cells[0], "currency").value)).toEqual([1200.5, -3]);
   });
 
   it("keeps mixed currency / number columns as text", () => {
@@ -337,7 +347,7 @@ describe("tables", () => {
   it("infers checkbox columns from [x] / [ ]", () => {
     const t = table("| Done |\n|---|\n| [x] |\n| [ ] |");
     expect(t.columns[0].type).toBe("checkbox");
-    expect(t.rows.map((r: any) => r.cells[0].checked)).toEqual([true, false]);
+    expect(t.rows.map(r => cellOf(r.cells[0], "checkbox").checked)).toEqual([true, false]);
   });
 
   it("writes empty cells in typed columns as empty, not 0", () => {
@@ -372,27 +382,27 @@ describe("<details> toggles", () => {
   });
 
   it("handles the summary on the opening line", () => {
-    const t = only("<details><summary>S</summary>\n\nBody\n\n</details>");
+    const t = blockOf(only("<details><summary>S</summary>\n\nBody\n\n</details>"), "toggle");
     expect(text(t.summary)).toBe("S");
     expect(t.children).toEqual([{ type: "paragraph", children: [{ text: "Body" }] }]);
   });
 
   it("handles details opened and closed on one line", () => {
-    const t = only("<details><summary>S</summary>Body</details>");
+    const t = blockOf(only("<details><summary>S</summary>Body</details>"), "toggle");
     expect(text(t.summary)).toBe("S");
     expect(t.children).toEqual([{ type: "paragraph", children: [{ text: "Body" }] }]);
   });
 
   it("maps <details open> to an expanded toggle and defaults the summary", () => {
-    const t = only("<details open>\n\nBody\n\n</details>");
+    const t = blockOf(only("<details open>\n\nBody\n\n</details>"), "toggle");
     expect(t.collapsed).toBe(false);
     expect(text(t.summary)).toBe("Details");
   });
 
   it("supports nested details", () => {
-    const t = only("<details>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\nDeep\n\n</details>\n\n</details>");
+    const t = blockOf(only("<details>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\nDeep\n\n</details>\n\n</details>"), "toggle");
     expect(text(t.summary)).toBe("Outer");
-    const inner = t.children[0] as any;
+    const inner = blockOf(t.children[0], "toggle");
     expect(inner.type).toBe("toggle");
     expect(text(inner.summary)).toBe("Inner");
     expect(inner.children).toEqual([{ type: "paragraph", children: [{ text: "Deep" }] }]);
@@ -406,9 +416,9 @@ describe("<details> toggles", () => {
 
 describe("misc", () => {
   it("normalises CRLF everywhere (CON-7)", () => {
-    const blocks = markdownToSchema("# T\r\n\r\n```js\r\na\r\nb\r\n```\r\n\r\n- x\r\n- y\r\n") as any[];
+    const blocks = markdownToSchema("# T\r\n\r\n```js\r\na\r\nb\r\n```\r\n\r\n- x\r\n- y\r\n");
     expect(JSON.stringify(blocks)).not.toContain("\\r");
-    expect(blocks[1].code).toBe("a\nb");
+    expect(blockOf(blocks[1], "code").code).toBe("a\nb");
   });
 
   it("returns nothing for whitespace-only input", () => {
@@ -420,7 +430,7 @@ describe("misc", () => {
   });
 
   it("keeps literal raw HTML blocks as text", () => {
-    expect(text(only("<div>raw</div>").children)).toBe("<div>raw</div>");
+    expect(text(blockOf(only("<div>raw</div>"), "paragraph").children)).toBe("<div>raw</div>");
   });
 
   it("parses a mixed document in order", () => {
@@ -476,13 +486,23 @@ describe("performance", () => {
     const line = repeatTo(PROSE)(200_000);
     const result = markdownToSchema(line);
     expect(result).toHaveLength(1);
-    expect(text((result[0] as any).children)).toContain("consectetur adipiscing");
+    expect(text(blockOf(result[0], "paragraph").children)).toContain("consectetur adipiscing");
     expectLinear(repeatTo(PROSE), markdownToSchema);
   }, PERF_TIMEOUT);
 
+  it("preserves unbroken Unicode across chunks and consecutive runs with different definitions", () => {
+    const long = "z" + "🌙".repeat(8_000);
+    expect(text(parseInline(long))).toBe(long);
+    const raw = "prefix [same][ref] ".repeat(1000).trimEnd();
+    for (const url of ["https://one.test", "https://two.test"]) {
+      const segs = blockOf(only(raw + "\n\n[ref]: " + url), "paragraph").children;
+      expect(segs.filter(segment => segment.link === url)).toHaveLength(1000);
+    }
+  });
+
   it("keeps formatting across the whole of a huge paragraph", () => {
     const line = PROSE.repeat(Math.ceil(200_000 / PROSE.length));
-    const segs = (markdownToSchema(line)[0] as any).children as InlineSegment[];
+    const segs = blockOf(only(line), "paragraph").children;
     expect(segs.filter((s) => s.bold)).toHaveLength(Math.ceil(200_000 / PROSE.length));
     expect(text(segs)).not.toContain("**");
   });
@@ -508,7 +528,7 @@ describe("performance", () => {
 });
 
 describe("link schemes", () => {
-  const links = (md: string) => (markdownToSchema(md)[0] as any).children.filter((c: any) => c.link).map((c: any) => c.link);
+  const links = (md: string) => blockOf(markdownToSchema(md)[0], "paragraph").children.filter(c => c.link).map(c => c.link);
 
   it.each([
     "javascript:alert(1)",
@@ -518,10 +538,10 @@ describe("link schemes", () => {
     "data:text/html,<script>alert(1)</script>",
     "file:///etc/passwd",
   ])("drops the link for %j but keeps its text", (url) => {
-    const blocks = markdownToSchema(`[click](<${url}>) here`) as any[];
-    const segs = blocks[0].children;
-    expect(segs.some((c: any) => c.link)).toBe(false);
-    expect(segs.map((c: any) => c.text).join("")).toContain("click");
+    const blocks = markdownToSchema(`[click](<${url}>) here`);
+    const segs = blockOf(blocks[0], "paragraph").children;
+    expect(segs.some(c => c.link)).toBe(false);
+    expect(segs.map(c => c.text).join("")).toContain("click");
   });
 
   it("keeps http(s), mailto, tel and relative links", () => {

@@ -3,7 +3,7 @@ import { FusebaseClient } from "../../src/client.js";
 
 function setup() {
   const client = new FusebaseClient({ host: "unit-test.invalid", orgId: "test", autoRefresh: false });
-  const request = vi.spyOn(client as any, "request").mockResolvedValue({});
+  const request = vi.spyOn(client as unknown as { request(path: string, init?: RequestInit): Promise<unknown> }, "request").mockResolvedValue({});
   return { client, request };
 }
 

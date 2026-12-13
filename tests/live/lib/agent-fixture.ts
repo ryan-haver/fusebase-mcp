@@ -1,14 +1,14 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Client } from '@modelcontextprotocol/client';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { buildClient } from '../../../src/client-factory.js';
-import { assert, assertArray, assertEqual, assertString, callTool, verifyWrite } from './harness.js';
+import { assert, assertArray, assertObject, assertEqual, assertString, callTool, verifyWrite } from './harness.js';
 
 /** Exercise real responses and source retrieval using an agent created only for this run. */
 export async function verifyExecutableAgent(client: Client, workspaceId: string): Promise<void> {
   const api = buildClient();
   // Fixture lifecycle and independent read-back use the same official web endpoints as
   // the customizer. Execution itself must go through the built MCP tools under test.
-  const request = (api as unknown as { request(path: string, options?: object): Promise<any> }).request.bind(api);
+  const request = (path: string, options?: RequestInit) => api["request"]<unknown>(path, options);
   const orgId = process.env.FUSEBASE_ORG_ID;
   assertString(orgId, 'configured organization');
   const root = `/v4/api/proxy/ai-service/v1/orgs/${encodeURIComponent(orgId)}/agents`;
@@ -27,6 +27,7 @@ export async function verifyExecutableAgent(client: Client, workspaceId: string)
       permissions: { allowAll: true, rejectAll: false, allowUserIds: [], rejectUserIds: [] }, adminSettings: {},
     };
     const agent = await request(root, { method: 'POST', body: JSON.stringify(config) });
+    assertObject(agent, 'created QA agent');
     assertString(agent.globalId, 'created QA agent ID');
     agentId = agent.globalId;
     journal.agentId = agentId; save();
@@ -42,8 +43,12 @@ export async function verifyExecutableAgent(client: Client, workspaceId: string)
       assertArray(threads, 'MCP thread read-back');
       assert(threads.some((thread: { id: string }) => thread.id === threadId), 'MCP listing includes the executed thread');
       const saved = await request(`/ai-assistant/rest/org/${encodeURIComponent(orgId)}/threads/${encodeURIComponent(threadId)}/agent-messages?input=true`);
+      assertObject(saved, 'saved conversation');
       assertArray(saved.messages, 'saved agent messages');
-      assert(saved.messages.some((m: any) => m.role === 'assistant' && m.text === text), 'fresh stored assistant answer matches completed response');
+      assert(saved.messages.some(m => {
+        assertObject(m, 'stored message');
+        return m.role === 'assistant' && m.text === text;
+      }), 'fresh stored assistant answer matches completed response');
     };
     await verifyWrite('fusebase_work_run_agent', 'completed answer is persisted', () => verifySaved(run.threadId, run.text));
     const continued = await callTool(client, 'fusebase_work_run_agent', {
@@ -66,7 +71,7 @@ export async function verifyExecutableAgent(client: Client, workspaceId: string)
     }, { timeoutMs: 300_000 });
     journal.scrapeThreadId = scrape.threadId; save();
     assertEqual(scrape.status, 'completed', 'scraping completion status');
-    assert(scrape.events.some((e: any) => e.type === 'toolCall' && e.content?.name === 'scrape_web_page' && e.content.parameters?.url === url), 'upstream emitted a scrape call for the exact target URL');
+    assert(scrape.events.some((e) => e.type === 'toolCall' && e.content?.name === 'scrape_web_page' && e.content.parameters?.url === url), 'upstream emitted a scrape call for the exact target URL');
     const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     assert(response.ok, 'independent source fetch succeeded');
     const source = await response.text();

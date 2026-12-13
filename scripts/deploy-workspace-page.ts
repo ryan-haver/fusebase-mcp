@@ -1,135 +1,49 @@
 /**
- * scripts/deploy-workspace-page.ts
- *
- * Deploys/embeds the live FuseBase MCP Status Dashboard into any FuseBase workspace
- * chosen by the user as an edge-to-edge interactive note.
- *
- * Workspace Selection Precedence:
- * 1. CLI flag: --workspace=<id|name>
- * 2. Environment variable: FUSEBASE_WORKSPACE_ID
- * 3. Auto-discovery: Workspace named "FuseBase MCP" or "Agent Projects"
- * 4. Fallback: First available workspace
- *
- * Usage:
- *   npx tsx scripts/deploy-workspace-page.ts [--workspace=<id|name>]
- *   npm run deploy:page
+ * Embed the live project status dashboard into one explicitly selected workspace.
+ * npm run deploy:page -- --workspace=<id|exact-title>
  */
+import { pathToFileURL } from "node:url";
+import { createAppPage } from "../src/app-page.js";
+import { clientProvider } from "../src/client-factory.js";
+import { loadEnvironment } from "../src/config.js";
+import { publicErrorMessage } from "../src/error-redaction.js";
+import type { FusebaseWorkspace } from "../src/types.js";
 
-import { FusebaseClient } from "../src/client.js";
-import { loadEncryptedCookie } from "../src/crypto.js";
-import { writeContentViaWebSocket } from "../src/yjs-ws-writer.js";
-import type { ContentBlock } from "../src/content-schema.js";
-
-async function main() {
-  console.log("\n================================================================================");
-  console.log("📌 FUSEBASE MCP: EMBED STATUS DASHBOARD INTO WORKSPACE");
-  console.log("================================================================================\n");
-
-  const loaded = loadEncryptedCookie();
-  if (!loaded?.cookie) {
-    console.error("❌ Authentication required. Run: npx tsx scripts/auth.ts");
-    process.exit(1);
-  }
-
-  const client = new FusebaseClient({
-    host: "inkabeam.nimbusweb.me",
-    orgId: "u268r1",
-    cookie: loaded.cookie,
-  });
-
-  // 1. Discover workspaces
-  console.log("[1/3] Querying accessible workspaces in organization...");
-  const workspaces = await client.listWorkspaces();
-  console.log(`Found ${workspaces.length} workspace(s):`);
-  workspaces.forEach((w: any) => {
-    console.log(`  • [${w.workspaceId}] "${w.title}"`);
-  });
-
-  // 2. Resolve target workspace
-  const wsArg = process.argv.find((a) => a.startsWith("--workspace="))?.split("=")[1];
-  const envWs = process.env.FUSEBASE_WORKSPACE_ID;
-  const targetSpec = wsArg || envWs;
-
-  let targetWs = workspaces[0];
-
-  if (targetSpec) {
-    const found = workspaces.find(
-      (w: any) =>
-        w.workspaceId.toLowerCase() === targetSpec.toLowerCase() ||
-        w.title.toLowerCase() === targetSpec.toLowerCase() ||
-        w.title.toLowerCase().includes(targetSpec.toLowerCase())
-    );
-    if (found) {
-      targetWs = found;
-      console.log(`\n🎯 Matched target workspace from '${targetSpec}': "${targetWs.title}" (${targetWs.workspaceId})`);
-    } else {
-      console.warn(`\n⚠️ Workspace '${targetSpec}' not found. Falling back to default.`);
-    }
-  } else {
-    // Prefer dedicated workspace if available
-    const dedicated = workspaces.find(
-      (w: any) =>
-        w.title.toLowerCase().includes("mcp") ||
-        w.title.toLowerCase().includes("agent")
-    );
-    if (dedicated) {
-      targetWs = dedicated;
-      console.log(`\n🎯 Auto-selected dedicated project workspace: "${targetWs.title}" (${targetWs.workspaceId})`);
-    } else {
-      console.log(`\n🎯 Using workspace: "${targetWs.title}" (${targetWs.workspaceId})`);
-    }
-  }
-
-  // 3. Create interactive app note in target workspace
-  console.log(`\n[2/3] Creating live interactive dashboard note in workspace "${targetWs.title}"...`);
-  const appUrl = "https://fusebase-mcp.thefusebase.app/";
-  const pageTitle = "FuseBase MCP — Live Platform Status";
-
-  const page = await client.createPage(targetWs.workspaceId, pageTitle);
-  console.log(`   Page created: ID ${page.globalId}`);
-
-  console.log(`\n[3/3] Embedding full-width remote frame via collaborative Y.js WebSocket...`);
-  const blocks: ContentBlock[] = [
-    {
-      type: "paragraph",
-      children: [
-        {
-          text: "Live platform operations, real-time engineering metrics, test suite assertion results, and MCP tool catalog for the FuseBase Model Context Protocol server.",
-        },
-      ],
-    },
-    {
-      type: "remote-frame",
-      src: appUrl,
-      allowOverWidth: true,
-    },
-  ];
-
-  const writeRes = await writeContentViaWebSocket(
-    client["host"],
-    targetWs.workspaceId,
-    page.globalId,
-    client["cookie"],
-    blocks,
-    { replace: true }
-  );
-
-  if (!writeRes.success) {
-    console.error(`❌ Failed to write embedded remote-frame: ${writeRes.error}`);
-    process.exit(1);
-  }
-
-  const livePageUrl = `https://${client["host"]}/space/${targetWs.workspaceId}/page/${page.globalId}`;
-
-  console.log("\n================================================================================");
-  console.log("🎉 STATUS DASHBOARD SUCCESSFULLY EMBEDDED IN WORKSPACE!");
-  console.log(`   Workspace: "${targetWs.title}" (${targetWs.workspaceId})`);
-  console.log(`   Page Title: "${pageTitle}"`);
-  console.log(`   Direct FuseBase URL: ${livePageUrl}`);
-  console.log("================================================================================\n");
+export function selectWorkspace(workspaces: FusebaseWorkspace[], target?: string): FusebaseWorkspace {
+  const spec = target?.trim();
+  if (!spec) throw new Error("Supply --workspace=<id|exact-title> or FUSEBASE_WORKSPACE_ID.");
+  const byId = workspaces.find(w => w.workspaceId === spec);
+  if (byId) return byId;
+  const byTitle = workspaces.filter(w => w.title.trim().toLowerCase() === spec.toLowerCase());
+  if (byTitle.length !== 1) throw new Error("Workspace name is missing or ambiguous. Use an exact workspace ID.");
+  return byTitle[0];
 }
 
-main().catch((err) => {
-  console.error("❌ Deployment failed:", err);
-  process.exit(1);
-});
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.length > 1 || args.some(arg => !arg.startsWith("--workspace="))) {
+    throw new Error("Usage: npm run deploy:page -- --workspace=<id|exact-title>");
+  }
+  await loadEnvironment();
+  const spec = args[0]?.slice("--workspace=".length) ?? process.env.FUSEBASE_WORKSPACE_ID;
+  const client = await clientProvider()();
+  const workspace = selectWorkspace(await client.listWebWorkspaces(), spec);
+  if (workspace.orgId !== client.organizationId) throw new Error("Selected workspace does not match the configured organization.");
+  console.log(`Creating a dashboard page in "${workspace.title}" (${workspace.workspaceId})`);
+  const receipt = await createAppPage(client, {
+    workspaceId: workspace.workspaceId,
+    title: "FuseBase MCP — Live Platform Status",
+    appUrl: "https://fusebase-mcp.thefusebase.app/",
+    description: "Engineering metrics, test results and the tool catalog for the FuseBase MCP server.",
+  });
+  console.log(`Created page ${receipt.id}: ${receipt.pageUrl}`);
+  if (!receipt.contentWritten) throw new Error(`${receipt.error}. ${receipt.recovery}`);
+  console.log("Dashboard embedded successfully.");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error("Deployment failed:", publicErrorMessage(error));
+    process.exitCode = 1;
+  });
+}

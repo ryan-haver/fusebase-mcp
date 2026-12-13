@@ -28,6 +28,7 @@
  */
 
 import * as Y from "yjs";
+import { attr, escapeHtml, inlineHtml, groupAndJoinBlocks, renderListRun, type ListKind, type RenderedBlock } from "./content-html.js";
 
 // ─── Errors ───
 
@@ -64,23 +65,6 @@ export function applyYjsUpdate(doc: Y.Doc, update: Uint8Array): void {
       { cause: v1Error },
     );
   }
-}
-
-// ─── HTML escaping ───
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-/** ` name="value"` with the value HTML-escaped, or "" when the value is empty. */
-function attr(name: string, value: unknown): string {
-  if (value === undefined || value === null || value === "") return "";
-  return ` ${name}="${escapeHtml(String(value))}"`;
 }
 
 /** A CSS value from the doc, or null if it is not a plain token (no quotes, `;`, `:`, `<`…). */
@@ -130,21 +114,7 @@ function deltaToHtml(delta: DeltaOp[]): string {
     }
     if (op.insert.length === 0) continue;
 
-    const attrs = op.attributes || {};
-    // Soft line breaks inside a block become <br>; each line is formatted separately.
-    html += op.insert.split("\n").map((line) => {
-      if (!line) return "";
-      let segment = escapeHtml(line);
-      // Apply inline formatting in nesting order
-      if (attrs.code) segment = `<code>${segment}</code>`;
-      if (attrs.bold) segment = `<strong>${segment}</strong>`;
-      if (attrs.italic) segment = `<em>${segment}</em>`;
-      if (attrs.strikethrough) segment = `<del>${segment}</del>`;
-      if (attrs.underline) segment = `<u>${segment}</u>`;
-      if (attrs.link) segment = `<a${attr("href", attrs.link)}>${segment}</a>`;
-      if (attrs.highlight) segment = `<mark>${segment}</mark>`;
-      return segment;
-    }).join("<br>");
+    html += inlineHtml(op.insert, op.attributes ?? {});
   }
   return html;
 }
@@ -204,85 +174,6 @@ function buildStyleAttrs(align: unknown, color: unknown, indent: unknown): strin
   if (c && c !== "transparent") parts.push(`color:${c}`);
   if (Number.isFinite(n) && n > 0) parts.push(`margin-left:${n * 2}em`);
   return parts.length > 0 ? attr("style", parts.join(";")) : "";
-}
-
-// ─── Rendered block + list grouping ───
-
-type ListKind = "bullet" | "number" | "check";
-
-interface ListItem {
-  kind: ListKind;
-  indent: number;
-  checked: boolean;
-  /** Attributes for the <li> (style) */
-  attrs: string;
-  /** Inner HTML of the <li> */
-  inner: string;
-}
-
-interface RenderedBlock {
-  type: string;
-  html: string;
-  list?: ListItem;
-}
-
-const LIST_TAG: Record<ListKind, string> = { bullet: "ul", number: "ol", check: "ul" };
-const LIST_OPEN: Record<ListKind, string> = { bullet: "<ul>", number: "<ol>", check: '<ul class="checklist">' };
-
-/** Turn a run of consecutive list items into nested <ul>/<ol> trees using their indent. */
-function renderListRun(items: ListItem[]): string {
-  const out: string[] = [];
-  const stack: { kind: ListKind; indent: number }[] = [];
-  const closeLi = () => { out[out.length - 1] += "</li>"; };
-  const closeTop = () => {
-    const top = stack.pop()!;
-    closeLi();
-    out.push(`</${LIST_TAG[top.kind]}>`);
-  };
-
-  for (const item of items) {
-    while (stack.length && stack[stack.length - 1].indent > item.indent) closeTop();
-    const top = stack[stack.length - 1];
-    if (top && top.indent === item.indent) {
-      if (top.kind === item.kind) {
-        closeLi();
-      } else {
-        closeTop();
-        out.push(LIST_OPEN[item.kind]);
-        stack.push({ kind: item.kind, indent: item.indent });
-      }
-    } else {
-      // Deeper than the open item (or first item): open a list, nested in the open <li> if any.
-      out.push(LIST_OPEN[item.kind]);
-      stack.push({ kind: item.kind, indent: item.indent });
-    }
-    const check = item.kind === "check"
-      ? `<input type="checkbox"${item.checked ? " checked" : ""} disabled> `
-      : "";
-    const dataChecked = item.kind === "check" ? ` data-checked="${item.checked}"` : "";
-    out.push(`<li${dataChecked}${item.attrs}>${check}${item.inner}`);
-  }
-  while (stack.length) closeTop();
-  return out.join("\n");
-}
-
-function groupAndJoinBlocks(rendered: RenderedBlock[]): string {
-  const output: string[] = [];
-  let run: ListItem[] = [];
-  const flush = () => {
-    if (run.length) output.push(renderListRun(run));
-    run = [];
-  };
-  for (const block of rendered) {
-    if (block.list) {
-      run.push(block.list);
-    } else {
-      flush();
-      if (block.html) output.push(block.html);
-    }
-  }
-  flush();
-  return output.join("\n");
 }
 
 // ─── Tables ───

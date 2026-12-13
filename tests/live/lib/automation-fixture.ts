@@ -1,4 +1,4 @@
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/client";
 import { assert, assertArray, assertEqual, assertString, callTool, verifyWrite } from "./harness.js";
 
 /** Configure and execute only the caller's newly created, disposable QA flow. */
@@ -6,7 +6,7 @@ export async function verifyExecutableAutomation(client: Client, flowId: string)
   const pieces = await callTool(client, "list_automation_pieces");
   const catalog = Array.isArray(pieces) ? pieces : pieces.data;
   assertArray(catalog, "automation pieces");
-  const manual = catalog.find((piece: any) => piece.name === "@activepieces/piece-fusebase-manual");
+  const manual = catalog.find((piece) => piece.name === "@activepieces/piece-fusebase-manual");
   assertString(manual?.version, "manual trigger piece version");
   const trigger = {
     name: "trigger", displayName: "QA manual trigger", valid: true, type: "PIECE_TRIGGER",
@@ -60,7 +60,7 @@ export async function verifyExecutableAutomation(client: Client, flowId: string)
       const listed = await callTool(client, "list_flow_runs", { limit: 100 });
       const runs = Array.isArray(listed) ? listed : listed.data;
       assertArray(runs, "flow runs");
-      const run = runs.find((r: any) => r.flowId === flowId && !provenRuns.has(r.id));
+      const run = runs.find((r) => r.flowId === flowId && !provenRuns.has(r.id));
       assert(!!run, `${tool} has no observable new run; an accepted request is not proof`);
       assertEqual(run.status, "SUCCEEDED", "flow must finish successfully");
       const detail = await callTool(client, "list_flow_runs", { runId: run.id });

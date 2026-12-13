@@ -1,48 +1,51 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse, namedResult } from "./helpers.js";
 
-export function registerCollaborationCommunicationTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+/** Legacy events use epoch seconds. Newer events may use milliseconds or ISO dates. */
+function activityTime(value: unknown): number {
+  if (typeof value !== "object" || !value) return NaN;
+  const item = value as Record<string, unknown>;
+  for (const key of ["time", "updatedAt", "updated", "createdAt", "created"]) {
+    const raw = item[key];
+    if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim())) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n < 10_000_000_000 ? n * 1000 : n;
+    if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
+      const date = Date.parse(raw);
+      if (Number.isFinite(date)) return date;
+    }
+  }
+  return NaN;
+}
+
+export function registerCollaborationCommunicationTools(server: McpServer, getClient: ClientProvider): void {
   // === Collaboration & Communication ===
   registerAnnotatedTool(server,
     "fusebase_poll_mentions",
     "Poll the Fusebase activity stream for new @mentions or comments directed at this profile. Use filterText to narrow results to only items mentioning a specific display name.",
     {
       workspaceId: z.string().describe("Workspace ID"),
-      since: z.number().optional().describe("Unix timestamp (ms). Only return activities occurring strictly after this timestamp."),
+      since: z.number().int().nonnegative().optional().describe("Unix timestamp (ms). Only return activities occurring strictly after this timestamp."),
       filterText: z.string().optional().describe("Case-insensitive text filter. Only return items whose content contains this string (e.g. agent display name like 'Agent PM')."),
       profile: z.string().optional().describe("Agent profile to use for polling (e.g. agent-pm). Determines which account's feed is read."),
     }, async ({ workspaceId, since, filterText, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const stream = await client.getActivityStream(workspaceId);
 
-        // Filter mentions/comments if a since timestamp is provided
-        const result: any = { ...stream };
-
-        if (since) {
-          const filterRecent = (items: any[]) => items?.filter(item => (item.time || item.created || item.updated || 0) > since) || [];
-          result.mentions = filterRecent(stream.mentions as any[]);
-          result.comments = filterRecent(stream.comments as any[]);
-          result.notes = filterRecent(stream.notes as any[]);
+        const result = { ...stream };
+        const lower = filterText?.toLowerCase();
+        for (const category of ["mentions", "comments", "notes"] as const) {
+          const items = stream[category] ?? [];
+          if (!Array.isArray(items)) throw new Error(`Invalid ${category} in the activity stream.`);
+          result[category] = items.filter(item =>
+            (since === undefined || activityTime(item) > since)
+            && (!lower || JSON.stringify(item)?.toLowerCase().includes(lower)));
         }
-
-        // Filter by display name / text if provided
-        if (filterText) {
-          const lowerFilter = filterText.toLowerCase();
-          const containsText = (item: any) => JSON.stringify(item).toLowerCase().includes(lowerFilter);
-          if (result.mentions) result.mentions = result.mentions.filter(containsText);
-          if (result.comments) result.comments = result.comments.filter(containsText);
-          if (result.notes) result.notes = result.notes.filter(containsText);
-        }
-
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -60,7 +63,7 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       targetId: z.string().optional().describe("Block ID to anchor the comment to (e.g. 'b164359351_1'). Omit to comment on the page itself."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, noteId, pageId, text, targetId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const effectiveNoteId = noteId || pageId;
         if (!effectiveNoteId) {
@@ -71,6 +74,7 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
         }
         const result = await client.postComment(workspaceId, effectiveNoteId, text, targetId);
         return {
+          structuredContent: { workspaceId, pageId: effectiveNoteId, result: result ?? null },
           content: [
             { type: "text" as const, text: `Comment posted successfully.\n${JSON.stringify(result, null, 2)}` },
           ],
@@ -90,10 +94,11 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       text: z.string().describe("Plain text of the reply"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, threadId, text, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.replyToThread(workspaceId, threadId, text);
         return {
+          structuredContent: { workspaceId, threadId, result: result ?? null },
           content: [
             { type: "text" as const, text: `Reply posted successfully.\n${JSON.stringify(result, null, 2)}` },
           ],
@@ -112,10 +117,11 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       threadId: z.string().describe("Thread ID to resolve"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, threadId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.resolveThread(workspaceId, threadId);
         return {
+          structuredContent: { workspaceId, threadId, result: result ?? null },
           content: [
             { type: "text" as const, text: `Thread resolved successfully.\n${JSON.stringify(result, null, 2)}` },
           ],
@@ -133,14 +139,10 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const usage = await client.getTaskUsage(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(usage, null, 2) },
-          ],
-        };
+        return jsonResponse(usage, "usage");
       } catch (error) {
         return errorResult(error);
       }
@@ -149,18 +151,14 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
 
   registerAnnotatedTool(server,
     "get_recently_updated_notes",
-    "Get recently updated notes across the entire organization, not limited to a single workspace. Returns notes sorted by last modification time with pagination support. Useful for finding the latest activity org-wide.",
+    "List recently updated notes across accessible workspaces in the organization.",
     {
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const notes = await client.getRecentlyUpdatedNotes();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(notes, null, 2) },
-          ],
-        };
+        return namedResult(notes, "notes");
       } catch (error) {
         return errorResult(error);
       }
@@ -174,10 +172,11 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.getTaskCount(workspaceId);
         return {
+          structuredContent: { workspaceId, count: result.count },
           content: [
             {
               type: "text" as const,
@@ -198,14 +197,10 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const detail = await client.getWorkspaceDetail(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(detail, null, 2) },
-          ],
-        };
+        return jsonResponse(detail, "detail");
       } catch (error) {
         return errorResult(error);
       }
@@ -219,14 +214,10 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const emails = await client.getWorkspaceEmails(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(emails, null, 2) },
-          ],
-        };
+        return jsonResponse(emails, "emails");
       } catch (error) {
         return errorResult(error);
       }
@@ -240,10 +231,11 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       workspaceId: z.string().optional().describe("Optional workspace ID to filter file count"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.getFileCount({ workspaceId });
         return {
+          structuredContent: { ...(workspaceId && { workspaceId }), count: result.count },
           content: [
             {
               type: "text" as const,
@@ -263,10 +255,11 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
     {
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const usage = await client.getAiUsage();
         return {
+          structuredContent: { current: usage.current, max: usage.max },
           content: [
             {
               type: "text" as const,
@@ -286,14 +279,10 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
     {
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const perms = await client.getOrgPermissions();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(perms, null, 2) },
-          ],
-        };
+        return jsonResponse(perms, "perms");
       } catch (error) {
         return errorResult(error);
       }
@@ -307,14 +296,10 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const info = await client.getWorkspaceInfo(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(info, null, 2) },
-          ],
-        };
+        return jsonResponse(info, "info");
       } catch (error) {
         return errorResult(error);
       }
@@ -329,14 +314,10 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       pageId: z.string().describe("Page (note) ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, pageId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const tags = await client.getNoteTags(workspaceId, pageId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(tags, null, 2) },
-          ],
-        };
+        return jsonResponse(tags, "tags");
       } catch (error) {
         return errorResult(error);
       }

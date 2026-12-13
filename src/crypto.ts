@@ -301,7 +301,7 @@ export function loadEncryptedCookie(profile?: string): {
       if (ageHours >= 20) {
         const profileFlag = profile ? ` --profile=${profile}` : "";
         console.error(
-          `[fusebase-mcp] ⚠️  Cookie${profile ? ` for profile '${profile}'` : ""} is ${ageHours}h old and may expire soon. Re-authenticate: npx tsx scripts/auth.ts${profileFlag}`
+          `[fusebase-mcp] ⚠️  Cookie${profile ? ` for profile '${profile}'` : ""} is ${ageHours}h old and may expire soon. Re-authenticate with fusebase-auth${profileFlag}`
         );
         _cookieAgeWarned.add(warnKey);
       }
@@ -317,53 +317,46 @@ export function loadEncryptedCookie(profile?: string): {
   }
 }
 
-/**
- * Scan data directory and list all configured agent authentication profiles.
- */
-export function listConfiguredProfiles(): Array<{
+interface ProfileSummary {
   profile: string;
   filename: string;
+  tokenStore: boolean;
+  cookieStore: boolean;
   savedAt?: string;
   ageHours?: number;
   cookieCount?: number;
-}> {
-  if (!fs.existsSync(getDataDir())) return [];
-  const files = fs.readdirSync(getDataDir());
-  const profiles: Array<{
-    profile: string;
-    filename: string;
-    savedAt?: string;
-    ageHours?: number;
-    cookieCount?: number;
-  }> = [];
+}
 
-  for (const file of files) {
-    if (file === "cookie.enc") {
-      const data = loadEncryptedCookie();
-      const ageHours = data?.savedAt ? Math.round((Date.now() - new Date(data.savedAt).getTime()) / 3600000) : undefined;
-      profiles.push({
-        profile: "default",
-        filename: file,
-        savedAt: data?.savedAt,
-        ageHours,
-        cookieCount: data?.meta?.cookieCount,
-      });
-    } else if (file.startsWith("cookie_") && file.endsWith(".enc")) {
-      const profileName = file.slice(7, -4);
-      if (!PROFILE_NAME.test(profileName)) continue;
-      const data = loadEncryptedCookie(profileName);
-      const ageHours = data?.savedAt ? Math.round((Date.now() - new Date(data.savedAt).getTime()) / 3600000) : undefined;
-      profiles.push({
-        profile: profileName,
-        filename: file,
-        savedAt: data?.savedAt,
-        ageHours,
-        cookieCount: data?.meta?.cookieCount,
-      });
+/** Token presence comes from file names. Only the existing cookie age display requires a read. */
+export function listConfiguredProfiles(): ProfileSummary[] {
+  const dir = getDataDir();
+  if (!fs.existsSync(dir)) return [];
+  const profiles = new Map<string, ProfileSummary>();
+  for (const file of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const match = /^(cookie|token)(?:_([A-Za-z0-9_-]{1,64}))?\.enc$/.exec(file.name);
+    if (!match || match[2] === "default") continue;
+    const profile = match[2] ?? "default";
+    const record: ProfileSummary = profiles.get(profile) ?? {
+      profile, filename: file.name, tokenStore: false, cookieStore: false,
+    };
+    if (match[1] === "token") {
+      record.tokenStore = true;
+    } else {
+      const data = loadEncryptedCookie(match[2]);
+      record.filename = file.name;
+      record.cookieStore = true;
+      record.cookieCount = data?.meta?.cookieCount;
+      const saved = Date.parse(data?.savedAt ?? "");
+      if (Number.isFinite(saved)) {
+        record.savedAt = data?.savedAt;
+        record.ageHours = Math.max(0, Math.round((Date.now() - saved) / 3600000));
+      }
     }
+    profiles.set(profile, record);
   }
-
-  return profiles;
+  return [...profiles.values()].sort((a, b) => Number(b.profile === "default") - Number(a.profile === "default")
+    || a.profile.localeCompare(b.profile, "en"));
 }
 
 /**

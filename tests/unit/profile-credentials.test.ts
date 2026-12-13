@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildClient } from "../../src/client-factory.js";
+import { buildClient, clientProvider, setProxyRelayUrl } from "../../src/client-factory.js";
+import { FusebaseGateBridge } from "../../src/gate-bridge.js";
 import { resolveTokens } from "../../src/config.js";
 import { loadEncryptedCookie, loadEncryptedToken } from "../../src/crypto.js";
 
@@ -17,6 +18,114 @@ beforeEach(() => {
   vi.stubEnv("FUSEBASE_ORG_ID", "unit-org");
   vi.stubEnv("FUSEBASE_COOKIE", "default-cookie-fixture");
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { headers: { "content-type": "application/json" } })));
+});
+
+function identitiesForTests() {
+  const rpc = vi.fn(async (_url: string, init: RequestInit) => {
+    const { id, method } = JSON.parse(String(init.body));
+    if (method === "server/discover") return new Response("Missing session", { status: 400 });
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    const orgId = new Headers(init.headers).get("authorization")?.split(" ")[1];
+    const result = method === "initialize" ? { protocolVersion: "2025-11-25" }
+      : { structuredContent: { auth: { org: { id: orgId } } } };
+    return Response.json({ jsonrpc: "2.0", id, result });
+  });
+  vi.stubGlobal("fetch", rpc);
+  return rpc;
+}
+
+it("discovers the selected profile on demand, even without a web domain", async () => {
+  for (const name of ["FUSEBASE_HOST", "FUSEBASE_ORG_ID", "FUSEBASE_COOKIE"]) vi.stubEnv(name, "");
+  vi.mocked(loadEncryptedToken).mockImplementation(profile => ({ dashboardsToken: profile }));
+  const rpc = identitiesForTests();
+  const provide = clientProvider();
+  expect(rpc).not.toHaveBeenCalled();
+  const a = await provide("profile-a");
+  const b = await provide("profile-b");
+  expect(a.organizationId).toBe("profile-a");
+  expect(b.organizationId).toBe("profile-b");
+  expect(process.env.FUSEBASE_ORG_ID).toBe("");
+  await expect(a.getOrgUsage()).rejects.toThrow(/web tenant/);
+  expect(rpc).toHaveBeenCalledTimes(8);
+});
+
+it("does not combine identities from different organizations during discovery", async () => {
+  vi.stubEnv("FUSEBASE_ORG_ID", "");
+  vi.mocked(loadEncryptedToken).mockReturnValue({ gateToken: "primary-org", dashboardsToken: "other-org" });
+  identitiesForTests();
+  await expect(clientProvider()("profile-c")).rejects.toThrow(/tenant/);
+});
+
+it.each(["FUSEBASE_GATE_TOKEN", "FUSEBASE_DASHBOARDS_TOKEN"])("checks %s even with explicit tenant settings", async key => {
+  vi.stubEnv(key, "wrong-tenant-" + key.toLowerCase());
+  const rpc = identitiesForTests();
+  await expect(clientProvider()()).rejects.toThrow(/tenant/);
+  expect(rpc).toHaveBeenCalledTimes(4);
+  expect(rpc.mock.calls.some(([url]) => url.includes("unit-profile.invalid"))).toBe(false);
+});
+
+it("does not treat contradictory identity fields as a temporary outage", async () => {
+  vi.stubEnv("FUSEBASE_GATE_TOKEN", "contradiction");
+  vi.spyOn(FusebaseGateBridge.prototype, "whoami").mockResolvedValue({
+    auth: { org: { id: "unit-org" } }, org: { id: "different-org" },
+  });
+  await expect(clientProvider()()).rejects.toThrow(/one FuseBase organization/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("shares the first identity request across clients with explicit tenant settings", async () => {
+  vi.stubEnv("FUSEBASE_GATE_TOKEN", "unit-org");
+  const rpc = identitiesForTests();
+  const provide = clientProvider();
+  const clients = await Promise.all([provide(), provide(), provide()]);
+  expect(clients.map(c => c.organizationId)).toEqual(["unit-org", "unit-org", "unit-org"]);
+  expect(rpc).toHaveBeenCalledTimes(4);
+  expect(clients[0].gateBridge).toBe(clients[2].gateBridge);
+});
+
+it.each(["gate", "dashboards"] as const)("keeps only verified routes during a %s outage and retries later", async failed => {
+  vi.stubEnv("FUSEBASE_COOKIE", "");
+  vi.stubEnv("FUSEBASE_TOKEN", "both-" + failed);
+  const good = failed === "gate" ? "dashboards" : "gate";
+  let unavailable = true;
+  const probe = vi.spyOn(FusebaseGateBridge.prototype, "whoami").mockImplementation(async target => {
+    if (target === failed && unavailable) throw new Error("Temporary outage");
+    return { org: { id: "unit-org" } };
+  });
+  const provide = clientProvider();
+  const first = await provide();
+  expect(first.gateBridge?.hasGate).toBe(good === "gate");
+  expect(first.gateBridge?.hasDashboards).toBe(good === "dashboards");
+  expect(first.getTokens()).toEqual({ [good + "Token"]: "both-" + failed });
+  await expect(first.gateBridge!.getIdentity(good)).resolves.toMatchObject({ orgId: "unit-org" });
+  await expect(first.gateBridge!.toolsList(failed)).rejects.toThrow(/No token/);
+  expect(probe).toHaveBeenCalledTimes(2);
+  unavailable = false;
+  const second = await provide();
+  expect(second.gateBridge?.hasGate).toBe(true);
+  expect(second.gateBridge?.hasDashboards).toBe(true);
+  expect(probe).toHaveBeenCalledTimes(3);
+  expect(probe).toHaveBeenLastCalledWith(failed);
+});
+
+it("preserves a configured cookie without unverified tokens and fails closed for token-only users", async () => {
+  vi.stubEnv("FUSEBASE_TOKEN", "no-service");
+  vi.spyOn(FusebaseGateBridge.prototype, "whoami").mockRejectedValue(new Error("Cannot reach gateway"));
+  const provide = clientProvider();
+  const web = await provide();
+  expect(web.getCookie()).toBe("default-cookie-fixture");
+  expect(web.gateBridge).toBeUndefined();
+  expect(web.getTokens()).toEqual({});
+  vi.stubEnv("FUSEBASE_COOKIE", "");
+  await expect(provide()).rejects.toThrow(/Cannot reach gateway/);
+});
+
+it("prevents automatic reauthentication in read-only sessions", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
+  const client = await clientProvider(true)();
+  const refresh = vi.spyOn(client, "refreshAuth").mockResolvedValue(false);
+  await expect(client.listWorkspaces()).rejects.toThrow(/401/);
+  expect(refresh).not.toHaveBeenCalled();
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -84,6 +193,25 @@ describe("REV-01: named profile credentials", () => {
   it("rejects a cookie recorded for another host", () => {
     vi.mocked(loadEncryptedCookie).mockReturnValue({ cookie: "named-cookie-fixture", meta: { host: "other.invalid", cookieCount: 1, cookies: [] }, savedAt: new Date().toISOString() });
     expect(() => buildClient("agent")).toThrow(/host|tenant/i);
+  });
+
+  it("shares the relay pool across short-lived clients and disposes it when cleared", async () => {
+    await setProxyRelayUrl("http://127.0.0.1:1");
+    try {
+      const send = vi.mocked(fetch);
+      send.mockImplementation(async () => Response.json([]));
+      const dispatch = async () => {
+        await buildClient().listWebWorkspaces();
+        const options = send.mock.calls.at(-1)?.[1] as RequestInit & { dispatcher?: { destroyed: boolean } };
+        return options?.dispatcher;
+      };
+      const first = await dispatch();
+      expect(first).toBeDefined();
+      expect(await dispatch()).toBe(first);
+      await setProxyRelayUrl(undefined);
+      expect(first?.destroyed).toBe(true);
+      expect(await dispatch()).toBeUndefined();
+    } finally { await setProxyRelayUrl(undefined); }
   });
 
   it("validates profile names even when environment credentials are available", () => {

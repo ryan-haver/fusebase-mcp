@@ -1,7 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../../src/config.js", () => ({ loadEnvironment: async () => {} }));
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { callTool, verifyWrite, writes, confirmNotFound } from "../live/lib/harness.js";
+vi.mock("../../src/config.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../src/config.js")>(),
+  loadEnvironment: async () => {},
+}));
+import type { Client } from "@modelcontextprotocol/client";
+import { startServer } from "./helpers/server.js";
+import { callTool, checkLiveServer, verifyWrite, writes, confirmNotFound } from "../live/lib/harness.js";
 const fake = (reply: () => Promise<unknown>) => ({ callTool: reply } as unknown as Client);
 afterEach(() => { writes.length = 0; });
 it("does not accept a failed read, caught by a verifier, as write evidence", async () => {
@@ -31,3 +35,26 @@ it.each(["HTTP 403 not found", "HTTP 500", "Timeout 404ms", "not found"])("rejec
   const error = await callTool(client,"get_page",{}).catch(error => error);
   expect(confirmNotFound(error)).toBe(false);
 });
+
+it("selects the requested test tier without a workspace request", async () => {
+  const buildClient = vi.fn();
+  const session = await startServer(undefined, { buildClient });
+  try {
+    await checkLiveServer(session.mcp, { fullCatalog: true });
+    expect(session.catalog.status().tier).toBe("all");
+    await checkLiveServer(session.mcp, { tier: "core" });
+    expect(session.catalog.status().tier).toBe("core");
+    expect(buildClient).not.toHaveBeenCalled();
+  } finally { await session.close(); }
+});
+
+it.each([{ readOnly: true }, { remote: true }, { lockProfile: true }, { allowTools: ["list_pages"] }])(
+  "rejects a restricted test session before calling an account tool %j", async options => {
+    const buildClient = vi.fn();
+    const session = await startServer(undefined, { ...options, buildClient });
+    try {
+      await expect(checkLiveServer(session.mcp, { fullCatalog: true })).rejects.toThrow(/sandbox/);
+      expect(buildClient).not.toHaveBeenCalled();
+    } finally { await session.close(); }
+  },
+);

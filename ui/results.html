@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FuseBase results</title>
+  <style>
+    /* COMMON_CSS */
+    #view { overflow:auto; max-height:390px; overscroll-behavior:contain }
+    #view:not(:empty) { border-block:1px solid var(--line) }
+    #scope { margin-left:auto; color:var(--brand); background:var(--soft) }
+    #order { max-width:48% }
+    .byline { gap:5px; flex-wrap:wrap }
+    strong { font:600 14px/1.4 system-ui,sans-serif }
+    small { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+    table { border-spacing:0; width:100%; font-size:13px; text-align:left }
+    th { position:sticky; top:0; background:var(--wash); z-index:1 }
+    th,td { min-width:112px; max-width:260px; border-bottom:1px solid var(--line); padding:9px 12px; overflow-wrap:anywhere }
+    td span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
+    th button,td button { padding:0; border:none; background:transparent; color:var(--brand); text-align:left; overflow-wrap:anywhere }
+    th button:hover,td button:hover { text-decoration:underline }
+    td:first-child button { font-variant-numeric:tabular-nums }
+    tr:last-child td { border:none }
+    tbody tr:hover, tr.selected { background:var(--wash) }
+    .muted { color:var(--muted) }
+    pre { max-height:230px; overflow:auto }
+    #selected { margin-top:12px; display:flex; justify-content:space-between; align-items:center; gap:6px }
+    h2 { font-size:14px; overflow-wrap:anywhere }
+    @media(max-width:425px) { #order { max-width:100%; width:100% } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="18" rx="3"/><path d="M2 9h20M2 15h20M9 9v12"/>
+    </svg>
+    <div><p class="label">FuseBase</p><h1>Results</h1></div>
+    <span id="scope" class="pill">Local preview</span>
+  </header>
+  <div id="filters" hidden>
+    <input id="query" type="search" maxlength="200" placeholder="Filter these results" aria-label="Filter loaded results" autocomplete="off">
+    <select id="order" aria-label="Sort loaded results"></select>
+  </div>
+  <div class="byline"><span role="status" id="count">Waiting for results…</span><span id="total"></span></div>
+  <div id="view" role="region" aria-label="Loaded results" tabindex="0"></div>
+  <footer hidden>
+    <div class="pages"><button id="back">Previous</button><button id="next">Next</button></div>
+    <span id="continuation"></span>
+  </footer>
+  <section hidden aria-label="Selected row">
+    <div id="selected"><h2 tabindex="-1"></h2><button id="close">Close</button></div>
+    <pre tabindex="0"></pre>
+  </section>
+  <p id="notice" hidden></p>
+</main>
+<script>/* BUNDLED_APP */</script>
+</body>
+</html>

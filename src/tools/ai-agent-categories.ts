@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse } from "./helpers.js";
 
-export function registerAiAgentCategoriesTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerAiAgentCategoriesTools(server: McpServer, getClient: ClientProvider): void {
   // === AI Agent Categories ===
 
   registerAnnotatedTool(server,
@@ -15,14 +15,10 @@ export function registerAiAgentCategoriesTools(server: McpServer, getClient: (pr
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const categories = await client.listAiAgentCategories(orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(categories, null, 2) },
-          ],
-        };
+        return jsonResponse(categories, "categories");
       } catch (error) {
         return errorResult(error);
       }

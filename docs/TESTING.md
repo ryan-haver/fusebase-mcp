@@ -18,14 +18,38 @@ npm run hooks:install   # git config core.hooksPath .githooks
 ## Offline checks
 
 ```bash
-npx tsx scripts/test-all.ts --offline
+npm run test:offline
+npm run test:package -- --legacy-sdk   # clean install and separate v1.32.2 consumer, requires registry access
+npm run test:conformance             # isolated official protocol scenarios, requires registry access
+npm run test:explorer                # needs Playwright Chromium, installed by npm run setup:browser
 ```
 
-These need no credentials. Known bugs are pinned with `it.fails` / `knownGap()`, using IDs from
-[PLAN-review-remediation.md](PLAN-review-remediation.md). Remove the marker when you fix one.
+For [MCP v2](MCP-V2.md), the default unit client negotiates `2026-07-28`. After building, run `FUSEBASE_TEST_PROTOCOL=legacy npx vitest run` on POSIX or set `$env:FUSEBASE_TEST_PROTOCOL='legacy'` before `npx vitest run` on PowerShell to repeat the shared tests with 2025 negotiation. Protocol-specific tests always exercise their target revision. The CI minimum-Node Linux job runs both. The separate `--legacy-sdk` package check drives the packed server from an isolated SDK 1.32.2 client over stdio, sessionful and stateless HTTP, and legacy SSE. The v1 package never ships with this project.
+
+The [MCP conformance runner](https://github.com/modelcontextprotocol/conformance) checks catalogs and wire schemas for `2026-07-28`, `2025-11-25` and `2025-06-18`. It covers initialization, caching, missing resources, headers and concurrent POST requests where applicable. Session lifecycle checks also cover `2025-03-26`. A permitted JSON response to a concurrent modern request is reported separately from the pass count. It uses a separate installation of the pinned alpha runner with a loopback-only server and an offline client provider. Scenarios that require the reference implementation's sample tools and resources are out of scope. The resulting report covers only the named scenarios. Reports and the temporary install go under `FUSEBASE_TEST_ARTIFACT_DIR` or `scratch/`.
+
+The offline tests include `mcp-events`, `mcp-tasks`, `mcp-input`, `mcp-http-features`, `oauth` and `http-server`. The OAuth suite generates short-lived signing keys in memory. It checks challenges against both HTTP revisions, caller isolation and renewals without contacting an identity provider. The Events suite uses fake page and view snapshots, including cursor gaps and cancellation. For managed deployments, verify the actual issuer, key rotation and client grant flow separately before rollout.
+
+The explorer test uses sandboxed frames and a simulated host. It checks mobile and desktop widths, themes, schema lookup, filters, paging and a host without interactive calls. It also verifies all six result views through the built server, including numeric sorting, duplicate labels, empty lists and malformed data. The browser runs offline. Task and review tests use local fixtures and assert that cancelled or invalid inputs make no upstream changes.
+
+During development, `npm run dev` watches the server source, app code, templates and styles. Each build compiles into a fresh directory and replaces `dist` on success. Restart a running MCP server to load changes.
+
+For distribution changes, also run [the bundle build](BUNDLES.md#build-from-source). This requires a recent npm with the `sbom` command. Each build uses its own production install. It never overwrites an earlier archive.
+
+These checks need no FuseBase credentials. The offline runner isolates profile and guide storage,
+removes inherited server settings from its child processes and skips local `.env` loading.
+It runs type checking, ESLint with zero warnings, a fresh build, unit tests and the tool audit.
+A compiled-server test runs the onboarding workflow through the MCP SDK against local Gate and
+Dashboards fixtures. It checks protocol negotiation, page search, a simulated append, stale chunk
+detection and named rows. The fixtures expose only loopback listeners. No hosted API is used.
+The audit checks literal arguments in live tests without executing those tests, plus the
+generated reference, version metadata and tool descriptions. Run `npm run docs:tools`
+after changing the catalog. See the [review log](PLAN-review-remediation.md) for coverage.
 
 `--offline-only` is accepted as an alias. Unknown options and conflicting offline/live flags
-fail before credentials are loaded or account tests start.
+fail before account tests start. The combined runner runs the selected offline checks first.
+A failed check or a source change prevents entry into the live stages. Subsequent live stages
+still run after a live failure so cleanup can be assessed.
 
 Every invocation creates a new evidence run, archived under `.cache/test-runs/` and copied to
 `.cache/test-results.json`. It records selected stages, start/end, full commit, source-content hash,
@@ -50,8 +74,11 @@ op run --account <your-account>.1password.com --env-file=.env -- npx tsx scripts
 - They run only in the sandbox workspace named by `FUSEBASE_WORKSPACE_ID`, never "the first
   workspace". They create real content there and delete it again.
 - Secrets come from 1Password (see [1PASSWORD.md](1PASSWORD.md)). Run everything under one `op run`.
-- To test a running server (for example the Docker container) instead of starting one, set
-  `FUSEBASE_MCP_URL` and `MCP_AUTH_TOKEN`.
+- The full live suites require a dedicated, unfiltered local sandbox and access to workstation-only
+  tools. Run `npm run build` before `npm run test:live` or any individual live suite. The harness
+  checks `fusebase://status` for a matching version and compatible policy before creating fixtures.
+  For focused tests compatible with the HTTP policy, use `FUSEBASE_MCP_URL` and `MCP_AUTH_TOKEN`.
+  Keep the default restrictions on shared HTTP servers.
 - Only one live run at a time: two runs in the same sandbox interfere, so a second run is
   refused while one is in progress.
 
@@ -140,30 +167,36 @@ await verifyWrite("create_page", "title and content stored", async () => {
 
 ### Leftover sweep
 
-The last live stage (`tests/live/sweep-sandbox.ts`) reads FuseBase directly, not through the MCP
-tools. It fails if anything created in the sandbox during the run still exists: pages, tasks,
-and test-named databases, automations or tokens. It also reports test-named orphans from earlier,
-interrupted runs.
+The last live stage (`tests/live/sweep-sandbox.ts`) reads FuseBase directly. It reports
+potential leftovers and historical candidates. Cleanup requires a matching workspace,
+organization and journal with exact owned IDs. Uncertain mutations block cleanup until
+reconciled. A similar name or a creation time alone never authorizes deletion.
 
 ```bash
-npx tsx tests/live/sweep-sandbox.ts --since=<ISO time>   # report
-npx tsx tests/live/sweep-sandbox.ts --clean              # delete leftovers and orphans with test-style names only
+# Set LIVE_FIXTURE_JOURNAL to the original run's fixtures.jsonl and supply the run start time.
+npx tsx tests/live/sweep-sandbox.ts --since=2026-12-12T10:00:00Z
+# Only after reviewing the journal and the report, remove confirmed owned fixtures.
+npx tsx tests/live/sweep-sandbox.ts --since=2026-12-12T10:00:00Z --clean
 ```
 
 ## Token-only coverage
 
 Measures which tools work with only the Gate and Dashboards tokens (no session cookie). With `LIVE_TOKEN_COVERAGE=1`, each suite client gets a twin server with an empty data folder and no cookie:
 
-- Every tool call goes to the twin first. If it fails, the failure is recorded and the call is repeated on the normal server, so the suite carries on with real data.
+- Remote calls go to the twin first. Failed reads may use the regular server. A failed mutation stops that operation and stays in the journal for reconciliation. The runner never replays it on the regular server.
 - A twin write counts as working only when the suite's `verifyWrite()` proves it. Reads inside `verifyWrite()` take their answer from the normal server, so a token-mode read gap can't fake a proof.
 - Local tools (CLI, profiles, guides) go to the normal server only. Calls that fail in both modes aren't counted against tokens.
 
-```bash
-LIVE_TOKEN_COVERAGE=1 npx tsx tests/live/database-e2e.ts   # repeat for mcp-e2e and data-validation, under one op run
-npm run coverage:tokens -- --markdown docs/TOKEN-COVERAGE.md
+Use a fresh private log per run. The test runner places it next to the fixture journal by default. For a standalone suite set `LIVE_TOKEN_COVERAGE_FILE` explicitly. The fallback for standalone runs is `fusebase-token-coverage.jsonl` in the temp directory. The log can contain private diagnostic text.
+
+```sh
+# Live comparison only in an approved sandbox. Can write to the account.
+LIVE_TOKEN_COVERAGE=1 LIVE_TOKEN_COVERAGE_FILE=scratch/measurement-01.jsonl npx tsx tests/live/database-e2e.ts
+# Offline report from the recorded observations.
+npm run coverage:tokens -- scratch/measurement-01.jsonl --markdown scratch/measurement-01.md
 ```
 
-Results are appended to `LIVE_TOKEN_COVERAGE_FILE` (default: `fusebase-token-coverage.jsonl` in the temp folder); delete it before a fresh measurement. The report replaces the org host and ids in error text with placeholders.
+The report uses the supplied JSONL path, then `LIVE_TOKEN_COVERAGE_FILE`, then the standalone fallback. Choose a new Markdown path. Existing reports are preserved. Published rows omit error text, record contents and caller paths. A failed request alone cannot establish which credential is needed. The report excludes unverified writes and cleanup pending a separate sweep from its working count. It checks source and run identity where recorded. Keep the original private log and the cleanup evidence together.
 
 ## Writing a new live test
 
@@ -189,7 +222,8 @@ that journal, then re-enumerates; incomplete listings or deletion failures fail 
 unresolved attempts fail closed. Keep journals private and outside version control.
 
 `npm run test:package` verifies a real tarball installed with production dependencies and lifecycle
-scripts enabled in an isolated consumer. `docker build -t fusebase-mcp:ci .` followed by
+scripts disabled in an isolated consumer. It exercises the CLI, stdio, argument completion, resource
+templates, policy restrictions, metrics and an authenticated HTTP connection. `docker build -t fusebase-mcp:ci .` followed by
 `node scripts/test-container.mjs fusebase-mcp:ci` checks container HTTP/MCP startup without credentials.
 Use `--build-arg FETCH_GUIDES=1` only when a build should fetch external reference content.
 

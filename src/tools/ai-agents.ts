@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse, namedResult } from "./helpers.js";
 
-export function registerAiAgentsTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerAiAgentsTools(server: McpServer, getClient: ClientProvider): void {
   // === AI Agents ===
 
   registerAnnotatedTool(server,
@@ -13,14 +13,10 @@ export function registerAiAgentsTools(server: McpServer, getClient: (profile?: s
     {
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const agents = await client.listAgents();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(agents, null, 2) },
-          ],
-        };
+        return jsonResponse(agents, "agents");
       } catch (error) {
         return errorResult(error);
       }
@@ -35,14 +31,10 @@ export function registerAiAgentsTools(server: McpServer, getClient: (profile?: s
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const state = await client.getAiAssistantState(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(state, null, 2) },
-          ],
-        };
+        return namedResult(state, "state");
       } catch (error) {
         return errorResult(error);
       }
@@ -58,14 +50,10 @@ export function registerAiAgentsTools(server: McpServer, getClient: (profile?: s
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ agentId, orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const threads = await client.listAiAgentThreads(agentId, orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(threads, null, 2) },
-          ],
-        };
+        return jsonResponse(threads, "threads");
       } catch (error) {
         return errorResult(error);
       }
@@ -80,14 +68,10 @@ export function registerAiAgentsTools(server: McpServer, getClient: (profile?: s
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const favs = await client.getAiAgentFavorites(orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(favs, null, 2) },
-          ],
-        };
+        return jsonResponse(favs, "favs");
       } catch (error) {
         return errorResult(error);
       }
@@ -103,14 +87,10 @@ export function registerAiAgentsTools(server: McpServer, getClient: (profile?: s
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ agentGlobalId, orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const publicProfile = await client.getAgentPublicProfile(agentGlobalId, orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(publicProfile, null, 2) },
-          ],
-        };
+        return namedResult(publicProfile, "publicProfile");
       } catch (error) {
         return errorResult(error);
       }

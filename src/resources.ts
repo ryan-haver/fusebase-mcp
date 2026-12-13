@@ -1,303 +1,181 @@
-/**
- * MCP Resources for FuseBase
- *
- * Provides direct URI access to FuseBase entities (workspaces, pages, guides, databases)
- * allowing LLMs to load context passively without requiring a tool-call round trip.
- */
+/** Read-only MCP resources. Template names never include workspace identifiers in logs. */
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
+import type { ToolCatalog } from "./tool-catalog.js";
+import { toolRuntime } from "./tool-runtime.js";
+import { completeId } from "./navigation.js";
+import { connectionInfo } from "./mcp-features.js";
+import { version } from "./version.js";
+import { formatContent } from "./tools/page-content.js";
+import type { ClientProvider } from "./client.js";
+import { loadGuideIndex, listGuideSections, getGuideContent, guideSuggestions, GUIDES_MISSING } from "./guide-loader.js";
 
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { FusebaseClient } from "./client.js";
-import { loadGuideIndex, listGuideSections, getGuideContent, guidesAvailable, GUIDES_MISSING } from "./guide-loader.js";
+function resource(uri: URL, mimeType: string, text: string) {
+  return { contents: [{ uri: uri.href, mimeType, text }] };
+}
 
-export function registerResources(
-  server: McpServer,
-  getClient: (profile?: string) => FusebaseClient,
-): void {
-  // ─── 1. Workspaces List ───
-  server.resource(
-    "workspaces",
-    "fusebase://workspaces",
-    {
-      description: "List of all accessible FuseBase workspaces in the organization with IDs, titles, and metadata.",
-      mimeType: "application/json",
-    },
-    async (uri) => {
-      const client = getClient();
-      const workspaces = await client.listWorkspaces();
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(workspaces, null, 2),
-          },
-        ],
-      };
-    },
-  );
+function json(uri: URL, data: unknown) {
+  return resource(uri, "application/json", JSON.stringify(data));
+}
 
-  // ─── 2. Guide Index ───
-  server.resource(
-    "guides-index",
-    "fusebase://guides/index",
-    {
-      description: "Comprehensive index of all FuseBase documentation guides categorized by section.",
-      mimeType: "text/markdown",
-    },
-    async (uri) => {
-      if (!guidesAvailable()) {
-        return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: GUIDES_MISSING }] };
+function param(value: string | string[]) {
+  if (Array.isArray(value) || !value) throw new Error("Expected one identifier per URI segment.");
+  return value;
+}
+
+export function registerResources(server: McpServer, getClient: ClientProvider): void {
+  const runtime = toolRuntime(server);
+
+  server.registerResource("workspaces", "fusebase://workspaces", {
+    title: "Workspaces", description: "Accessible FuseBase workspaces and their identifiers.",
+    mimeType: "application/json",
+  }, (uri, extra) => runtime.read(server, "resource_read", "workspaces", extra, async () => {
+    const client = await getClient();
+    return json(uri, await client.listWorkspaces());
+  }));
+
+  server.registerResource("guides-index", "fusebase://guides/index", {
+    title: "Guide index", description: "Local documentation grouped by section.",
+    mimeType: "text/markdown",
+  }, (uri, extra) => runtime.read(server, "resource_read", "guides-index", extra, async () => {
+    const index = loadGuideIndex();
+    if (!index.length) return resource(uri, "text/markdown", GUIDES_MISSING);
+    const lines = ["# FuseBase guides", ""];
+    for (const section of listGuideSections(index)) {
+      lines.push(`## ${section.name} (${section.count} guides)`, "");
+      for (const guide of index) {
+        if (guide.section === section.name) lines.push(`- [${guide.title}](fusebase://guides/${guide.section}/${guide.slug})`);
       }
-      const sections = listGuideSections();
-      const allGuides = loadGuideIndex();
+      lines.push("");
+    }
+    return resource(uri, "text/markdown", lines.join("\n"));
+  }));
 
-      let markdown = "# FuseBase Documentation Guides Index\n\n";
-      for (const section of sections) {
-        markdown += `## ${section.name} (${section.count} guides)\n\n`;
-        const sectionGuides = allGuides.filter((g) => g.section === section.name);
-        for (const guide of sectionGuides) {
-          markdown += `- **${guide.title}**: \`fusebase://guides/${guide.section}/${guide.slug}\`\n`;
-        }
-        markdown += "\n";
-      }
+  server.registerResource("guide-content", new ResourceTemplate("fusebase://guides/{section}/{slug}", {
+    list: undefined,
+    complete: {
+      section: value => guideSuggestions("section", value),
+      slug: (value, context) => guideSuggestions("slug", value, context?.arguments?.section),
+    },
+  }), {
+    title: "Guide article", description: "Full Markdown text of a downloaded help article.",
+    mimeType: "text/markdown",
+  }, (uri, { section, slug }, extra) => runtime.read(server, "resource_read", "guide-content", extra, async () => {
+    const content = getGuideContent(param(section), param(slug));
+    if (!content) throw new Error(loadGuideIndex().length ? "Guide not found. Read fusebase://guides/index for available articles." : GUIDES_MISSING);
+    return resource(uri, "text/markdown", content);
+  }));
 
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "text/markdown",
-            text: markdown,
-          },
-        ],
-      };
-    },
-  );
+  const page = { workspaceId: completeId(server, "workspaceId"), pageId: completeId(server, "pageId") };
+  for (const format of ["html", "markdown"] as const) {
+    const name = format === "html" ? "page-content" : "page-markdown";
+    const uriTemplate = "fusebase://workspaces/{workspaceId}/pages/{pageId}" + (format === "html" ? "" : "/markdown");
+    const mimeType = "text/" + format;
+    server.registerResource(name, new ResourceTemplate(uriTemplate, { list: undefined, complete: page }), {
+      title: format === "html" ? "Page HTML" : "Page Markdown",
+      description: format === "html" ? "Classic page as HTML. Gate Markdown is escaped." : "Classic page as compact Markdown.",
+      mimeType,
+    }, (uri, { workspaceId, pageId }, extra) => runtime.read(server, "resource_read", name, extra, async () => {
+      const client = await getClient();
+      const page = await client.readPageDocument(param(workspaceId), param(pageId));
+      return resource(uri, mimeType, formatContent(page, format));
+    }));
+  }
 
-  // ─── 3. Guide Document Template ───
-  server.resource(
-    "guide-content",
-    new ResourceTemplate("fusebase://guides/{section}/{slug}", { list: undefined }),
-    {
-      description: "Full markdown text of a specific FuseBase guide by section and slug.",
-      mimeType: "text/markdown",
-    },
-    async (uri, { section, slug }) => {
-      const guideSection = Array.isArray(section) ? section[0] : section;
-      const guideSlug = Array.isArray(slug) ? slug[0] : slug;
-      if (!guidesAvailable()) throw new Error(GUIDES_MISSING);
-      const content = getGuideContent(guideSection, guideSlug);
-      if (!content) {
-        throw new Error(`Guide with slug '${guideSlug}' in section '${guideSection}' not found.`);
-      }
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "text/markdown",
-            text: content,
-          },
-        ],
-      };
-    },
-  );
+  server.registerResource("page-markdown-v3", new ResourceTemplate(
+    "fusebase://workspaces/{workspaceId}/pages/{pageId}/markdown-v3", { list: undefined, complete: page },
+  ), {
+    title: "Markdown page and revision", description: "Native Gate Markdown source with the current revision in _meta. Requires notes.markdown read access.",
+    mimeType: "text/markdown",
+  }, (uri, { workspaceId, pageId }, extra) => runtime.read(server, "resource_read", "page-markdown-v3", extra, async () => {
+    const note = await (await getClient()).markdownNote(param(workspaceId), { action: "read", pageId: param(pageId) });
+    return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: note.markdown, _meta: { revision: note.revision } }] };
+  }));
 
-  // ─── 4. Page Content Template (Standard RFC 6570) ───
-  server.resource(
-    "page-content",
-    new ResourceTemplate("fusebase://workspaces/{workspaceId}/pages/{pageId}", { list: undefined }),
-    {
-      description: "Decoded HTML content of a FuseBase document/page synced from Y.js.",
-      mimeType: "text/html",
-    },
-    async (uri, { workspaceId, pageId }) => {
-      const client = getClient();
-      const wid = Array.isArray(workspaceId) ? workspaceId[0] : workspaceId;
-      const nid = Array.isArray(pageId) ? pageId[0] : pageId;
+  server.registerResource("database-detail", new ResourceTemplate("fusebase://databases/{databaseId}", { list: undefined, complete: { databaseId: completeId(server, "databaseId") } }), {
+    title: "Database details", description: "Database metadata, dashboards and views.",
+    mimeType: "application/json",
+  }, (uri, { databaseId }, extra) => runtime.read(server, "resource_read", "database-detail", extra, async () => {
+    const client = await getClient();
+    return json(uri, await client.getDatabaseDetail(param(databaseId)));
+  }));
 
-      const html = await client.getPageContent(wid, nid);
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "text/html",
-            text: html,
-          },
-        ],
-      };
-    },
-  );
+  server.registerResource("view-schema", new ResourceTemplate("fusebase://dashboards/{dashboardId}/views/{viewId}/schema", {
+    list: undefined, complete: { dashboardId: completeId(server, "dashboardId"), viewId: completeId(server, "viewId") },
+  }), {
+    title: "View schema", description: "Current view columns and schemaHash for guarded edits.",
+    mimeType: "application/json",
+  }, (uri, { dashboardId, viewId }, extra) => runtime.read(server, "resource_read", "view-schema", extra, async () => {
+    const client = await getClient();
+    const { columns, schemaHash } = await client.getViewSchema(param(dashboardId), param(viewId));
+    return json(uri, { columns, schemaHash });
+  }));
 
-  // Legacy alias for page content template
-  server.resource(
-    "page-content-legacy",
-    new ResourceTemplate("fusebase://workspaces/{wid}/pages/{nid}", { list: undefined }),
-    {
-      description: "Decoded HTML content of a FuseBase document/page (legacy alias).",
-      mimeType: "text/html",
+  server.registerResource("view-row", new ResourceTemplate("fusebase://dashboards/{dashboardId}/views/{viewId}/rows/{rowUuid}", {
+    list: undefined, complete: {
+      dashboardId: completeId(server, "dashboardId"), viewId: completeId(server, "viewId"), rowUuid: completeId(server, "rowUuid"),
     },
-    async (uri, { wid, nid }) => {
-      const client = getClient();
-      const workspaceId = Array.isArray(wid) ? wid[0] : wid;
-      const noteId = Array.isArray(nid) ? nid[0] : nid;
+  }), {
+    title: "Database row", description: "Read one row in a view by ID. Returns every available cell by key, with no separate schema query.",
+    mimeType: "application/json",
+  }, (uri, { dashboardId, viewId, rowUuid }, extra) => runtime.read(server, "resource_read", "view-row", extra, async () => {
+    const id = param(rowUuid);
+    const table = param(dashboardId), view = param(viewId);
+    const result = await (await getClient()).getDatabaseRows(table, view, {
+      rowIds: [id], limit: 1, resolveNames: false, cacheStrategy: "bypass",
+    });
+    if (result.rows.length !== 1 || result.rows[0].rowUuid !== id) {
+      throw new Error("Row unavailable in this view. Refresh get_database_rows.");
+    }
+    return json(uri, { dashboardId: table, viewId: view, rowUuid: id, cells: result.rows[0].cells });
+  }));
 
-      const html = await client.getPageContent(workspaceId, noteId);
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "text/html",
-            text: html,
-          },
-        ],
-      };
-    },
-  );
+  server.registerResource("task-description", new ResourceTemplate("fusebase://workspaces/{workspaceId}/tasks/{taskId}/description", {
+    list: undefined, complete: { workspaceId: completeId(server, "workspaceId"), taskId: completeId(server, "taskId") },
+  }), {
+    title: "Workspace task description", description: "Read a FuseBase task description and its properties by workspace and task ID.",
+    mimeType: "application/json",
+  }, (uri, { workspaceId, taskId }, extra) => runtime.read(server, "resource_read", "task-description", extra, async () => {
+    const workspace = param(workspaceId), task = param(taskId);
+    const description = await (await getClient()).getTaskDescription(workspace, task);
+    return json(uri, { workspaceId: workspace, taskId: task, description: description ?? null });
+  }));
 
-  // ─── 5. Database Detail Template (Standard RFC 6570) ───
-  server.resource(
-    "database-detail",
-    new ResourceTemplate("fusebase://databases/{databaseId}", { list: undefined }),
-    {
-      description: "Database metadata, dashboards, view definitions, and schema details.",
-      mimeType: "application/json",
-    },
-    async (uri, { databaseId }) => {
-      const client = getClient();
-      const dbId = Array.isArray(databaseId) ? databaseId[0] : databaseId;
-      const detail = await client.getDatabaseDetail(dbId);
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(detail, null, 2),
-          },
-        ],
-      };
-    },
-  );
+  server.registerResource("work-connectors", "fusebase://work/connectors", {
+    title: "Automation connectors", description: "Automation catalog if the account has access, plus illustrative integration categories.",
+    mimeType: "application/json",
+  }, (uri, extra) => runtime.read(server, "resource_read", "work-connectors", extra, async () => {
+    const client = await getClient();
+    const pieces = await client.listAutomationPieces().catch(() => null);
+    return json(uri, {
+      available: pieces != null,
+      automationPieces: pieces ?? [],
+      ...(pieces == null ? { note: "Automation catalog unavailable. Check the web session and automation permissions." } : {}),
+      featuredServicesAreExamples: true,
+      featuredServices: [
+        { name: "Firecrawl", type: "web-scraping" },
+        { name: "n8n", type: "workflow-automation" },
+        { name: "Asana", type: "project-management" },
+        { name: "Notion", type: "content-sync" },
+        { name: "Stripe", type: "payments-billing" },
+      ],
+    });
+  }));
 
-  // Legacy alias for database detail template
-  server.resource(
-    "database-detail-legacy",
-    new ResourceTemplate("fusebase://databases/{did}", { list: undefined }),
-    {
-      description: "Database metadata, dashboards, view definitions, and schema details (legacy alias).",
-      mimeType: "application/json",
-    },
-    async (uri, { did }) => {
-      const client = getClient();
-      const dbId = Array.isArray(did) ? did[0] : did;
-      const detail = await client.getDatabaseDetail(dbId);
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(detail, null, 2),
-          },
-        ],
-      };
-    },
-  );
+  server.registerResource("portal-clients", new ResourceTemplate("fusebase://portals/{portalId}/clients", { list: undefined, complete: { portalId: completeId(server, "portalId") } }), {
+    title: "Portal clients", description: "Invited clients for a specific portal.",
+    mimeType: "application/json",
+  }, (uri, { portalId }, extra) => runtime.read(server, "resource_read", "portal-clients", extra, async () => {
+    const client = await getClient();
+    return json(uri, await client.listPortalClients(param(portalId)));
+  }));
+}
 
-  // ─── 6. FuseBase Work Connectors ───
-  server.resource(
-    "work-connectors",
-    "fusebase://work/connectors",
-    {
-      description: "Catalog of active and available third-party services and AI connectors (Firecrawl, n8n, Asana, Stripe, ActivePieces).",
-      mimeType: "application/json",
-    },
-    async (uri) => {
-      const client = getClient();
-      let pieces: unknown = [];
-      try {
-        pieces = await client.listAutomationPieces();
-      } catch {
-        // Feature flag or auth fallback
-      }
-
-      const connectors = {
-        featuredServices: [
-          { name: "Firecrawl", type: "web-scraping", description: "Crawl and convert web content into structured markdown for FuseBase pages." },
-          { name: "n8n", type: "workflow-automation", description: "Node-based workflow automation integrated with FuseBase webhooks." },
-          { name: "Asana", type: "project-management", description: "Bi-directional sync between Asana tasks and FuseBase databases." },
-          { name: "Notion", type: "content-sync", description: "Import and live synchronization of Notion documents into FuseBase." },
-          { name: "Stripe", type: "payments-billing", description: "Process subscriptions and payments inside FuseBase client portals and apps." },
-        ],
-        automationPieces: pieces,
-      };
-
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(connectors, null, 2),
-          },
-        ],
-      };
-    },
-  );
-
-  // ─── 7. Portal Clients Template ───
-  server.resource(
-    "portal-clients",
-    new ResourceTemplate("fusebase://portals/{portalId}/clients", { list: undefined }),
-    {
-      description: "List of invited clients, access levels, and permissions for a specific portal.",
-      mimeType: "application/json",
-    },
-    async (uri, { portalId }) => {
-      const client = getClient();
-      const pid = Array.isArray(portalId) ? portalId[0] : portalId;
-      const clients = await client.listPortalClients(pid);
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(clients, null, 2),
-          },
-        ],
-      };
-    },
-  );
-
-  // ─── 8. Live Status Dashboard Resource ───
-  server.resource(
-    "status",
-    "fusebase://status",
-    {
-      description: "Tool counts by tier and the status dashboard URL (test results are published there).",
-      mimeType: "application/json",
-    },
-    async (uri) => {
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(
-              {
-                project: "FuseBase MCP Server",
-                status: "OPERATIONAL",
-                dashboardUrl: "https://fusebase-mcp.thefusebase.app/",
-                totalTools: 177,
-                coreTools: 34,
-                extendedTools: 143,
-                testing: "Test results: see dashboardUrl. How the live suites prove writes: docs/TESTING.md",
-                protocolCompliance: "RFC 6570 + JSON-RPC 2.0",
-                documentationGuides: 278,
-                transports: ["stdio", "Streamable HTTP (Gate/Dashboards)", "WebSocket Y.js", "REST HTTP"],
-              },
-              null,
-              2,
-            ),
-          },
-        ],
-      };
-    },
-  );
+/** Local diagnostics stay available for filtered sessions and while upstream slots are busy. */
+export function registerStatus(server: McpServer, catalog: ToolCatalog): void {
+  server.registerResource("status", "fusebase://status", {
+    title: "Connection status", description: "Server and SDK versions, negotiated protocol, tool selection, policy limits and installed guide count. No upstream request.",
+    mimeType: "application/json",
+  }, async (uri, ctx) => json(uri, {
+    project: "FuseBase MCP Server", version, mcp: connectionInfo(server, ctx), ...catalog.status(), documentationGuides: loadGuideIndex().length,
+  }));
 }

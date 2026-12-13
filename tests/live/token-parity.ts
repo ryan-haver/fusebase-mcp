@@ -19,7 +19,7 @@
 import { journalMutation } from "./lib/fixture-journal.js";
 import { ExpectedRestriction, requireAuthRejection } from "./lib/restriction.js";
 import { FusebaseClient } from "../../src/client.js";
-import { FusebaseGateBridge } from "../../src/gate-bridge.js";
+import { FusebaseGateBridge, gatePayload } from "../../src/gate-bridge.js";
 import { loadEncryptedCookie } from "../../src/crypto.js";
 import { resolveTokens } from "../../src/config.js";
 import { requireSandboxWorkspace, runSuite, stats } from "./lib/harness.js";
@@ -130,7 +130,7 @@ async function main() {
     for (const [mode, client] of [["token", tokenClient], ["cookie", cookieClient]] as const) {
       await measure(wsRow, mode, async () => {
         const list = await client.listWorkspaces();
-        return list.some((w: any) => (w.workspaceId ?? w.id) === workspaceId);
+        return list.some(w => w.workspaceId === workspaceId);
       });
     }
 
@@ -153,7 +153,7 @@ async function main() {
         const id = pageIds[mode];
         if (!id) throw new Error("no page created in this mode");
         const page = await client.getPage(workspaceId, id);
-        return page?.globalId === id || (page as any)?.id === id;
+        return page?.globalId === id;
       });
     }
 
@@ -209,7 +209,7 @@ async function main() {
         for (let attempt = 0; attempt < 5; attempt++) {
           const folders = await client.listFolders(workspaceId);
           // The web menu prefixes ids ("notesFolder#<id>"); the list_folders tool strips it (COR-6).
-          const ids = folders.map((f: any) => String(f.id ?? f.globalId ?? f.global_id).replace(/^notesFolder#/, ""));
+          const ids = folders.map(f => String(f.id).replace(/^notesFolder#/, ""));
           if (ids.includes(folder.globalId)) return true;
           await new Promise((r) => setTimeout(r, 1200));
         }
@@ -222,7 +222,7 @@ async function main() {
     const dbRow = newRow("Databases", "List databases");
     await measure(dbRow, "token", async () => {
       const res = await gateBridge.toolCall("getAllDatabases", {}, "dashboards");
-      return Array.isArray(res.data?.data ?? res.data);
+      return Array.isArray(gatePayload(res).data);
     });
     await measure(dbRow, "cookie", async () => Array.isArray(await cookieClient.listDatabases()));
 
@@ -235,7 +235,7 @@ async function main() {
     await measure(tokensRow, "token", async () => {
       const tokens = await gateBridge.toolCall("listTokens", {}, "gate");
       const catalog = await gateBridge.toolCall("listPermissionCatalog", {}, "gate");
-      return Boolean(tokens?.data ?? tokens) && Boolean(catalog?.data ?? catalog);
+      return Object.keys(gatePayload(tokens)).length > 0 && Object.keys(gatePayload(catalog)).length > 0;
     });
 
     // ─── Cookie-only boundaries (verified, not assumed) ────────────

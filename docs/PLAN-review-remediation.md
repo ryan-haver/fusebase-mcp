@@ -1,6 +1,41 @@
 # Review Remediation Plan
 
-> **Current review:** See [the November 3, 2026 review and remediation plan](REVIEW-2026-11-03.md) for current findings, priorities, and acceptance criteria. This September plan is historical; some completion labels and proposed implementations do not match the current code and are being reconciled under REV-13.
+## December 12, 2026 review
+
+The [contract review](UPSTREAM-COMPATIBILITY.md), [tool reference](TOOLS.md) and [operations guide](OPERATIONS.md) cover the current source. The following changes have local test coverage. Expand sandbox validation before making new live compatibility claims.
+
+| Finding | Change | Verification |
+| --- | --- | --- |
+| DEC-01. Published counts and examples disagreed with registration | Generate docs from SDK registrations and audit routes, inputs, outputs, version and README | `npm run test:audit`, tool-catalog and package tests |
+| DEC-02. Large tool lists and static connection assumptions | Focused tiers, searchable schemas, named-profile discovery, offline doctor and independent probes | tool-catalog, cli, session-health and profile-credentials tests |
+| DEC-03. Incomplete gateway and session handling | Negotiate each service, validate RPC IDs, bound responses and condition reconnection on explicit session loss | gateway-rpc and gate-contracts tests |
+| DEC-04. Limited typed Gate coverage | Page search, folder and file navigation, moves, tags, member and portal reads, revisioned Markdown | gate-notes, gate-files, gate-directory and page-content tests |
+| DEC-05. Dashboard token gaps and stale schema edits | Typed discovery, read and mutation contracts, explicit previews, schema hashes and serialized edits | dashboard-reads, dashboard-writes and view-edits tests |
+| DEC-06. Content replacement and partial writes | Validate before creation, guard replacements and report concurrent roots without deleting other editors' work | editor-sync, page-content and replace-completion tests |
+| DEC-07. Large attachments and unchecked payloads | Bound streaming and parsing, stage downloads, enforce checksums and protect existing files | attachments and request-layer tests |
+| DEC-08. Migration and stage mismatches | Add journal checks, ordered migration bundles and explicit apply mode | token-inspection and gate-contracts tests |
+| DEC-09. Shared deployment controls | Fixed policy ceilings, pinned profiles, aggregate metrics, audit events, backpressure, cancellation and drain | tool-runtime, request-context, http-server and server-process tests |
+| DEC-10. Packaging, guides and deployment | Exercise compiled entry points in a production install, document configuration and verify optional guide indexing | guide-search, auth-cli, package and container checks |
+| DEC-11. Classic token appends lost Markdown layout | Render a supported subset as escaped HTML and retain literal text mode | page-content and gate-contracts tests |
+| DEC-12. Table and row selection could be ambiguous | Replace page scraping with catalog requests, verify selectors, resolve current columns and return caller-known row IDs | database-integrity, dashboard-reads, dashboard-query and dashboard-writes tests |
+| DEC-13. Ignored filters, CSV mapping and stale task handoffs | Separate temporary queries from shared view changes, validate CSV headers and batch task updates | dashboard-query, import-csv and tool-arguments tests |
+| DEC-14. Live tests could start after failed checks and carried stale arguments | Audit literal arguments offline, isolate offline credentials, check server policy before running live suites | live-contracts, live-proof, test-runner-options and `npm run test:audit` |
+| DEC-15. Large CSV and guide responses were difficult to consume | Use the same Unicode chunking and content hash contract as pages. Preserve the first text block | page-content, guide-search and documentation tests |
+| DEC-16. New API contracts lacked typed entry points | Stage portal pages for review, attach stored files, inspect row IDs, count SQL rows and manage checkpoints | token-inspection, gate-attachments and dashboard-reads tests |
+| DEC-17. Callers could receive unclear write outcomes and invalid error shapes | Check scope and returned IDs, carry partial results and run calls through an SDK client with known output schemas | tool-receipts, tool-runtime and package tests |
+| DEC-18. Native Markdown resources and prompt options were hard to discover | Add an explicit resource template, revision metadata and local completions | resources and package tests |
+| DEC-19. Explicit tenant settings could skip gateway identity checks | Validate each organization, reuse successful identity lookups and isolate unavailable routes | profile-credentials, session-health and auth-headers tests |
+| DEC-20. Listings could drop malformed entries or count the same page twice | Validate page and tenant IDs, complete windows and folder scope. Exercise the compiled bridge with a loopback onboarding workflow | gate-fallback-shapes, gate-notes, page-folder-list and server-process tests |
+| DEC-21. Shared client configuration forced all tools and lacked portable installs | Use core by default, OpenCode V2 settings, optional local packages, SHA-256 and a CycloneDX inventory checked against production dependencies | documentation tests, manifest checks, `npm run bundle` and `npm run test:package` |
+| DEC-22. The read-only core example left Dashboards users without tables | Generate machine-specific JSON or TOML with `--client-config`, keep both gateways usable under `--starter` and suggest tool selection in the offline doctor | cli, documentation and installed package tests |
+| DEC-23. Session routing limited horizontal deployments | Optional stateless Streamable HTTP uses fixed tools and independent POSTs. The default keeps session features and legacy SSE | stateless-http, cli, tool-runtime and container tests |
+| DEC-24. Comparison reports could read an unrelated log or overstate successful writes | Honor the specified log, preserve run and source information, match exact write IDs, exclude unproved calls and omit error data in reports | token-coverage, live-proof and remediation-safety tests |
+| DEC-25. Group membership and assigned workspace roles required unrestricted direct calls | Two read-only Gate tools validate scope, paginate matches and separate group roles from user access | gate-groups and documentation tests |
+| DEC-26. Prereleases would advance the stable image channel. Platform skips appeared in assertion totals | Use a preview tag for prereleases, record skipped tests separately and distinguish local test evidence from release totals | image channel, stage-counts and status generation checks |
+
+## Earlier plans
+
+See [the November 3 review](REVIEW-2026-11-03.md) for the previous release. The following September plan describes its original scope.
 
 > Plan to fix every finding from the full project review (2026-09-23).
 > Each finding has a stable ID. Commits and PRs should cite the IDs they close.

@@ -12,7 +12,8 @@ import { collectTaskPages } from "../../src/task-pagination.js";
  * Names identify investigation candidates, never deletion authority.
  */
 import { ownedFixtures, readJournal, journalPath } from "./lib/fixture-journal.js";
-import { cleanOwned, ownedItems, paginate, paginateCursor } from "./lib/cleanup-policy.js";
+import type { FusebaseFolder } from "../../src/types.js";
+import { automationItems, listedTokens, cleanOwned, ownedItems, paginate, paginateCursor } from "./lib/cleanup-policy.js";
 import { loadEnvironment } from "../../src/config.js";
 import { buildClient } from "../../src/client-factory.js";
 
@@ -41,18 +42,10 @@ function toMs(v: unknown): number | undefined {
   return undefined;
 }
 
-function created(o: Record<string, any>): number | undefined {
-  return toMs(o.createdAt ?? o.created ?? o.created_at ?? o.dateAdded ?? o.metadata?.created_at ?? o.metadata?.createdAt);
-}
-
-function arrayIn(v: any): any[] {
-  if (Array.isArray(v)) return v;
-  for (const key of ["data", "items", "notes", "tasks", "flows", "results", "tokens"]) {
-    if (Array.isArray(v?.[key])) return v[key];
-    if (Array.isArray(v?.[key]?.data)) return v[key].data;
-    if (v?.[key] && typeof v[key] === "object") { const nested = arrayIn(v[key]); if (nested.length) return nested; }
-  }
-  throw new Error("Listing has no recognized collection; refusing unverifiable cleanup");
+function created(value: object): number | undefined {
+  const o = value as Record<string, unknown>;
+  const metadata = o.metadata && typeof o.metadata === "object" ? o.metadata as Record<string, unknown> : undefined;
+  return toMs(o.createdAt ?? o.created ?? o.created_at ?? o.dateAdded ?? metadata?.created_at ?? metadata?.createdAt);
 }
 
 async function main() {
@@ -81,51 +74,60 @@ async function main() {
       for (const p of pages) {
         if (seen.has(p.globalId)) continue;
         seen.add(p.globalId);
-        items.push({ workspaceId, kind: "page", id: p.globalId, name: p.title ?? "", created: created(p as any), remove: () => client.deletePage(workspaceId, p.globalId) });
+        items.push({ workspaceId, kind: "page", id: p.globalId, name: p.title ?? "", created: created(p), remove: () => client.deletePage(workspaceId, p.globalId) });
       }
     }
   });
   await collect("folders", async () => {
-    const walk = (folders: Array<Record<string, any>>, depth = 0) => {
+    const walk = (folders: FusebaseFolder[], depth = 0) => {
+      if (depth > 50) throw new Error("Folder tree exceeds sweep depth. Cannot verify cleanup.");
       for (const f of folders) {
-        const id = String(f.id ?? "").replace("notesFolder#", "");
+        const id = f.id?.replace(/^notesFolder#/, "");
+        if (!id) throw new Error("Missing folder ID. Cannot verify cleanup.");
         // "default" is the workspace's built-in Unsorted folder.
         if (id && id !== "default" && id !== "root") {
           items.push({ workspaceId, kind: "folder", id, name: f.name ?? "", created: created(f), remove: () => client.deletePage(workspaceId, id) });
         }
-        if (Array.isArray(f.children) && depth < 50) walk(f.children, depth + 1);
+        if (Array.isArray(f.children) && f.children.length) walk(f.children, depth + 1);
       }
     };
     walk(await client.listFolders(workspaceId));
   });
   await collect("databases", async () => {
-    for (const d of arrayIn(await client.listAllDatabases())) {
+    const result = await client.listAllDatabases();
+    if (result.success !== true || !Array.isArray(result.data)) throw new Error("Invalid database listing. Cannot verify cleanup.");
+    for (const d of result.data) {
+      if (!d.global_id) throw new Error("Missing database ID. Cannot verify cleanup.");
       items.push({ workspaceId, kind: "database", id: d.global_id, name: d.title ?? "", created: created(d), remove: () => client.deleteDatabase(d.global_id) });
     }
   });
   await collect("automation folders", async () => {
-    for (const f of await paginateCursor(cursor => client.listAutomationFolders(cursor), arrayIn, f => String(f.id ?? ""))) {
+    for (const f of await paginateCursor(cursor => client.listAutomationFolders(cursor), automationItems, f => f.id)) {
       items.push({ workspaceId, kind: "automation folder", id: f.id, name: f.displayName ?? "", created: created(f), remove: () => client.deleteAutomationFolder(f.id) });
     }
   });
   await collect("automation flows", async () => {
-    for (const f of await paginateCursor(cursor => client.listAutomationFlows(undefined, cursor), arrayIn, f => String(f.id ?? ""))) {
+    for (const f of await paginateCursor(cursor => client.listAutomationFlows(undefined, cursor), automationItems, f => f.id)) {
       const name = f.version?.displayName ?? f.displayName ?? "";
       items.push({ workspaceId, kind: "automation flow", id: f.id, name, created: created(f), remove: () => client.deleteAutomationFlow(f.id) });
     }
   });
   await collect("tokens", async () => {
-    for (const t of await paginate(async (offset, limit) => ({ items: arrayIn(await client.listTokens({ limit, page: Math.floor(offset / limit) + 1 })) }), t => String(t.global_id ?? t.id ?? t.tokenId))) {
+    const tokens = await paginate(async (offset, limit) => {
+      const page = Math.floor(offset / limit) + 1;
+      return listedTokens(await client.listTokens({ limit, page }), page, limit);
+    }, t => t.tokenId ?? "");
+    for (const t of tokens) {
       if (t.revokedAt || t.revoked_at || t.status === "revoked") continue;
-      const id = t.global_id ?? t.id ?? t.tokenId;
+      const id = t.tokenId;
       if (typeof id !== "string" || !id) throw new Error("Token listing is missing its identifier; refusing unverifiable cleanup.");
       items.push({ workspaceId, kind: "token", id, name: t.name ?? "", created: created(t), remove: () => client.revokeToken(id) });
     }
   });
   await collect("tasks", async () => {
-    const {tasks} = await collectTaskPages((offset, limit) => client.searchTasks(workspaceId, {limit,offset}), (task: import("../../src/types.js").FusebaseTask) => String(task.globalId ?? task.id ?? ""));
+    const {tasks} = await collectTaskPages((offset, limit) => client.searchTasks(workspaceId, {limit,offset}), (task: import("../../src/types.js").FusebaseTask) => String(task.globalId ?? task.id ?? task.taskId ?? ""));
     for (const t of tasks) {
-      const id = String(t.globalId ?? t.id);
+      const id = String(t.globalId ?? t.id ?? t.taskId);
       items.push({ workspaceId, kind: "task", id, name: String(t.title ?? t.name ?? ""), created: created(t), remove: () => client.deleteTask(workspaceId, id) });
     }
   });

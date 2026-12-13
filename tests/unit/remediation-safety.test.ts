@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendApiLog, atomicWrite, cachePath } from "../../src/runtime-data.js";
 import { downloadRoot } from "../../src/tools/helpers.js";
-import { cleanOwned, ownedItems, paginate, paginateCursor } from "../live/lib/cleanup-policy.js";
+import { automationItems, listedTokens, cleanOwned, ownedItems, paginate, paginateCursor } from "../live/lib/cleanup-policy.js";
 import { coverageAttempt, journalMutation, readJournal, ownedFixtures } from "../live/lib/fixture-journal.js";
 import { isReadOperation } from "../../src/tool-effects.js";
 
@@ -35,6 +35,20 @@ describe("REV-04/05/11 fixture safety", () => {
     const rows = ["a", "b", "c", "d", "e"];
     expect(await paginate(async (offset, limit) => ({ items: rows.slice(offset, offset + limit), total: rows.length }), x => x, 2)).toEqual(rows);
     await expect(paginate(async () => ({ items: ["a", "b"] }), x => x, 2)).rejects.toThrow("repeated");
+  });
+  it("accepts only recognized automation and Gate token lists", () => {
+    expect(automationItems({ data: [{ id: "one", version: { displayName: "Test" } }] })[0].id).toBe("one");
+    expect(() => automationItems({ success: false, data: [] })).toThrow(/listing/);
+    expect(() => automationItems({ data: [{ name: "QA" }] })).toThrow(/listing/);
+    const data = { data: [{ global_id: "token-1" }], pagination: { page: 1, limit: 100, total: 1 } };
+    expect(listedTokens({ ok: true, data }, 1, 100)).toMatchObject({ items: [{ tokenId: "token-1" }], total: 1 });
+    expect(() => listedTokens({ data }, 2, 100)).toThrow(/range/);
+    expect(() => listedTokens({ data: { success: false, data: [] } }, 1, 100)).toThrow(/listing/);
+    expect(() => listedTokens({ unrelated: { data: [] } }, 1, 100)).toThrow(/listing/);
+    expect(listedTokens({ ...data, pagination: { ...data.pagination, total_is_approximate: true } }, 1, 100).total).toBeUndefined();
+  });
+  it("rejects inconsistent totals before cleanup", async () => {
+    await expect(paginate(async () => ({ items: ["one"], total: 0 }), item => item)).rejects.toThrow(/Inconsistent/);
   });
   it("journals a committed-but-timed-out mutation and never replays it", async () => {
     const mutations: string[] = [];

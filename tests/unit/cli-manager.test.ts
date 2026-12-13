@@ -168,25 +168,21 @@ describe("executeCommand timeout (COR-14)", () => {
 
   /** A child process that never exits on its own. */
   function hangingChild(pid: number) {
-    const child: any = new EventEmitter();
-    child.pid = pid;
-    child.exitCode = null;
-    child.signalCode = null;
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.kill = vi.fn();
-    return child;
+    return Object.assign(new EventEmitter(), {
+      pid, exitCode: null, signalCode: null,
+      stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(),
+    });
   }
 
   function setup(platform: NodeJS.Platform, cliPath: string) {
     Object.defineProperty(process, "platform", { value: platform });
     vi.spyOn(FusebaseCliManager, "getCliPath").mockReturnValue(cliPath);
-    const children: any[] = [];
+    const children: ReturnType<typeof hangingChild>[] = [];
     vi.mocked(spawn).mockImplementation((() => {
       const c = hangingChild(4242 + children.length);
       children.push(c);
-      return c;
-    }) as any);
+      return c as unknown as ReturnType<typeof spawn>;
+    }));
     return children;
   }
 
@@ -197,7 +193,7 @@ describe("executeCommand timeout (COR-14)", () => {
     expect(res.stderr).toMatch(/timed out/);
 
     expect(spawn).toHaveBeenCalledTimes(2);
-    const [cmd, args, opts] = vi.mocked(spawn).mock.calls[1] as any[];
+    const [cmd, args, opts] = vi.mocked(spawn).mock.calls[1];
     expect(path.basename(cmd).toLowerCase()).toBe("taskkill.exe");
     expect(args).toEqual(["/pid", "4242", "/T", "/F"]);
     expect(opts?.shell).toBeFalsy();

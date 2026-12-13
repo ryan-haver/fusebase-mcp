@@ -2,6 +2,8 @@
  * The shared request layer in FusebaseClient (COR-4, COR-5, COR-8, COR-16).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withRequest, type RequestExtra } from "../../src/request-context.js";
+import { retryHint } from "../../src/upstream-reply.js";
 import { FusebaseClient } from "../../src/client.js";
 
 afterEach(() => {
@@ -13,7 +15,7 @@ let hostCounter = 0;
 /** Each test gets its own host so the per-host rate limiter doesn't couple tests. */
 function newClient(extra: Record<string, unknown> = {}) {
   hostCounter++;
-  return new FusebaseClient({ host: `unit-${hostCounter}.invalid`, orgId: "o", cookie: "eversessionid=s", autoRefresh: false, ...extra } as any);
+  return new FusebaseClient({ host: `unit-${hostCounter}.invalid`, orgId: "o", cookie: "eversessionid=s", autoRefresh: false, ...extra });
 }
 
 const json = (body: unknown, status = 200) =>
@@ -49,6 +51,48 @@ describe("response validation (COR-8)", () => {
     await expect(newClient().getOrgUsage()).rejects.toThrow(/session expired/);
   });
 
+  it("accepts vendor JSON responses including MIME parameters and casing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"count":4}', { headers: { "content-type": "Application/vnd.api+Json; charset=utf-8" } })));
+    await expect(newClient().getOrgUsage()).resolves.toEqual({ count: 4 });
+  });
+
+  it.each([
+    { success: false, message: "validation failed", token: "redact-me" },
+    { ok: false, error: { message: "validation failed", headers: { authorization: "redact-me" } } },
+    { ok: true, data: { success: false, error_code: "DECLINED", message: "validation failed" } },
+    { error: "validation failed" },
+  ])("surfaces rejection envelopes including HTTP 200 responses without disclosing request details", async result => {
+    const fetch = vi.fn(async () => json(result));
+    vi.stubGlobal("fetch", fetch);
+    const error = await newClient().deleteDatabase("db").catch(e => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain("validation failed");
+    expect(JSON.stringify(error)).not.toContain("redact-me");
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("recognizes JSON rejections with text MIME types and preserves error fields in ordinary data", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"success":false,"message":"not allowed"}')));
+    await expect(newClient().deletePage("ws", "page")).rejects.toThrow(/not allowed/);
+    vi.stubGlobal("fetch", vi.fn(async () => json({ id: "run", error: "failure of a previous run", data: { success: false } })));
+    await expect(newClient().getOrgUsage()).resolves.toMatchObject({ id: "run" });
+  });
+
+  it("reports a wait time without reissuing the request", async () => {
+    const fetch = vi.fn(async () => new Response("", { status: 429, headers: { "Retry-After": "7" } }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(newClient().deleteDatabase("db")).rejects.toThrow(/429.*Retry after 7 seconds/);
+    expect(fetch).toHaveBeenCalledOnce();
+    const now = Date.UTC(2026, 5, 18, 12);
+    expect(retryHint(new Headers({ "retry-after": new Date(now + 11_000).toUTCString() }), now)).toContain("11 seconds");
+    expect(retryHint(new Headers({ "retry-after": "unexpected text" }))).toBe("");
+  });
+
+  it.each([json({ success: false }), json({}), new Response("<html>login</html>")])("does not accept login or API responses as CSV exports", async body => {
+    vi.stubGlobal("fetch", vi.fn(async () => body));
+    await expect(newClient().exportCSV("dash", "view")).rejects.toThrow(/CSV|declined/);
+  });
+
   it("rejects truncated JSON instead of returning repaired partial data", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response('{"items":[{"id":1},{"id":', { status: 200, headers: { "content-type": "application/json" } })));
     await expect(newClient().getOrgUsage()).rejects.toThrow(/malformed JSON/);
@@ -75,6 +119,81 @@ describe("response validation (COR-8)", () => {
 });
 
 describe("rate limiting under concurrency (COR-16)", () => {
+  it("spaces actual starts after the event loop misses several deadlines", async () => {
+    vi.useFakeTimers();
+    try {
+      const starts: number[] = [];
+      vi.stubGlobal("fetch", vi.fn(async () => {
+        starts.push(performance.now());
+        return json({});
+      }));
+      const one = newClient();
+      const two = newClient({ host: one.host.toUpperCase() });
+      const done = Promise.all([one.getOrgUsage(), two.getOrgUsage(), one.getOrgUsage()]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(starts).toEqual([0]);
+      // Simulate a busy event loop. Timers expire before promise continuations can run.
+      vi.advanceTimersByTime(475);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(starts).toEqual([0, 475]);
+      await vi.advanceTimersByTimeAsync(200);
+      await done;
+      expect(starts).toEqual([0, 475, 675]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("includes the retry after a refresh without serializing unrelated hosts", async () => {
+    vi.useFakeTimers();
+    try {
+      const starts: number[] = [];
+      const client = newClient({ autoRefresh: true });
+      const other = newClient();
+      vi.spyOn(client, "refreshAuth").mockResolvedValue(true);
+      vi.stubGlobal("fetch", vi.fn(async () => {
+        starts.push(performance.now());
+        return starts.length === 1 ? json({}, 401) : json({});
+      }));
+      const done = Promise.all([client.getOrgUsage(), other.getOrgUsage()]);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(starts).toEqual([0, 0]);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(starts).toEqual([0, 0, 200]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("removes cancelled waiters without delaying the next request or waiting for a response", async () => {
+    vi.useFakeTimers();
+    let finish!: (res: Response) => void;
+    const slow = new Promise<Response>(resolve => { finish = resolve; });
+    try {
+      const start = vi.fn().mockReturnValueOnce(slow).mockImplementation(() => Promise.resolve(json({})));
+      vi.stubGlobal("fetch", start);
+      const client = newClient();
+      const first = client.getOrgUsage();
+      const queued = (op: AbortController) => withRequest(
+        { mcpReq: { signal: op.signal } } as RequestExtra, () => client.getOrgUsage());
+      const head = new AbortController(), middle = new AbortController();
+      const second = queued(head);
+      const third = queued(middle);
+      const last = client.getOrgUsage();
+      await vi.advanceTimersByTimeAsync(80);
+      middle.abort();
+      await expect(third).rejects.toThrow(/cancelled/);
+      head.abort();
+      await expect(second).rejects.toThrow(/cancelled/);
+      await vi.advanceTimersByTimeAsync(119);
+      expect(start).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(last).resolves.toEqual({});
+      expect(start).toHaveBeenCalledTimes(2);
+      finish(json({ ok: true }));
+      await expect(first).resolves.toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { finish(json({})); vi.useRealTimers(); }
+  });
+
   it("spaces concurrent requests to the same host at least ~200 ms apart", async () => {
     const starts: number[] = [];
     vi.stubGlobal("fetch", vi.fn(async () => {

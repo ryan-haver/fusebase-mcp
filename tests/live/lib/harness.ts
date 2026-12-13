@@ -9,15 +9,20 @@
  *  - proves every write with a fresh read (see "Write verification" below)
  */
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { FlowRun, LiveResult } from "./tool-results.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { z } from "zod";
+import { version } from "../../../src/version.js";
+import { publicErrorMessage } from "../../../src/error-redaction.js";
 import { isReadOperation } from "../../../src/tool-effects.js";
 import { journalMutation, coverageAttempt } from "./fixture-journal.js";
+import { SESSION_TOOLS, isLocalTool, withProof, type CoverageCall } from "./token-coverage.js";
+import { sourceIdentity } from "../../../scripts/lib/evidence.js";
 import { loadEnvironment } from "../../../src/config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -80,11 +85,11 @@ export function assertBoolean(val: unknown, field: string): asserts val is boole
   assert(typeof val === "boolean", `Expected '${field}' to be a boolean, got: ${JSON.stringify(val)}`);
 }
 
-export function assertArray(val: unknown, field: string, minLength = 0): asserts val is any[] {
+export function assertArray(val: unknown, field: string, minLength = 0): asserts val is unknown[] {
   assert(Array.isArray(val) && val.length >= minLength, `Expected '${field}' to be an array with >= ${minLength} items, got: ${JSON.stringify(val)?.slice(0, 300)}`);
 }
 
-export function assertObject(val: unknown, field: string): asserts val is Record<string, any> {
+export function assertObject(val: unknown, field: string): asserts val is Record<string, unknown> {
   assert(val !== null && typeof val === "object" && !Array.isArray(val), `Expected '${field}' to be an object, got: ${JSON.stringify(val)?.slice(0, 300)}`);
 }
 
@@ -116,131 +121,160 @@ export function requireSandboxWorkspace(): string {
 
 // ─── MCP client ─────────────────────────────────────────────────────
 
-/**
- * Connect to the server under test. By default this starts dist/index.js over stdio. With
- * FUSEBASE_MCP_URL set (e.g. http://127.0.0.1:3000/mcp for the Docker container), it connects to
- * that running server over Streamable HTTP, with MCP_AUTH_TOKEN as the bearer token; the tier is
- * then switched per session with set_tool_tier, and `opts.env` does not apply.
- */
-export async function connectMcp(name: string, opts: { tier?: "core" | "all"; env?: Record<string, string> } = {}): Promise<Client> {
-  const url = process.env.FUSEBASE_MCP_URL;
-  if (url) {
-    const token = process.env.MCP_AUTH_TOKEN;
-    const http = new StreamableHTTPClientTransport(new URL(url), token ? { requestInit: { headers: { Authorization: `Bearer ${token}` } } } : undefined);
-    const remote = new Client({ name, version: "1.0.0" }, { capabilities: {} });
-    await remote.connect(http);
-    if ((opts.tier ?? "all") === "all") await remote.callTool({ name: "set_tool_tier", arguments: { tier: "all" } });
-    return remote;
+const policy = z.object({
+  version: z.string(), tier: z.enum(["core", "focused", "all"]),
+  readOnly: z.boolean(), remote: z.boolean(), profileLocked: z.boolean(),
+  filtered: z.boolean(), canChangeTier: z.boolean(),
+});
+
+interface ConnectionOptions {
+  tier?: "core" | "all";
+  env?: Record<string, string>;
+  fullCatalog?: boolean;
+}
+
+/** Check the local server contract before creating any sandbox fixtures. */
+export async function checkLiveServer(client: Client, opts: ConnectionOptions = {}) {
+  const response = await client.readResource({ uri: "fusebase://status" });
+  const item = response.contents[0];
+  if (!item || !("text" in item) || typeof item.text !== "string") throw new Error("Missing server status. Rebuild the MCP server before live testing.");
+  const status = policy.parse(JSON.parse(item.text));
+  if (status.version !== version) throw new Error("Server version differs from this checkout. Rebuild before live testing.");
+  if (status.readOnly || status.filtered) throw new Error("This live suite requires an unfiltered writable sandbox. Use stdio with a dedicated test profile.");
+  if (opts.fullCatalog && (status.remote || status.profileLocked)) {
+    throw new Error("This suite tests local-only features. Run it with a dedicated stdio sandbox. Keep the shared HTTP policy in place.");
   }
-  const transport = new StdioClientTransport({
+  const tier = opts.tier ?? "all";
+  if (status.tier !== tier) {
+    if (!status.canChangeTier) throw new Error(`The sandbox server cannot select the ${tier} tier. Set FUSEBASE_TOOLS=${tier} on a fixed HTTP server.`);
+    await parseToolResult("set_tool_tier", await client.callTool({ name: "set_tool_tier", arguments: { tier } }));
+  }
+}
+
+/** Start dist/index.js over stdio, or attach to the Streamable HTTP session at FUSEBASE_MCP_URL. */
+export async function connectMcp(name: string, opts: ConnectionOptions = {}): Promise<Client> {
+  const url = process.env.FUSEBASE_MCP_URL;
+  if (url && COVERAGE) throw new Error("Token comparison uses a separate local server. Unset FUSEBASE_MCP_URL.");
+  const token = process.env.MCP_AUTH_TOKEN;
+  const http = url ? new StreamableHTTPClientTransport(new URL(url),
+    token ? { requestInit: { headers: { Authorization: `Bearer ${token}` } } } : undefined) : undefined;
+  const transport = http ?? new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT_DIR, "dist", "index.js")],
     env: { ...(process.env as Record<string, string>), FUSEBASE_TOOLS: opts.tier ?? "all", ...opts.env },
     stderr: process.env.LIVE_TEST_VERBOSE ? "inherit" : "ignore",
   });
-  const client = new Client({ name, version: "1.0.0" }, { capabilities: {} });
-  await client.connect(transport);
-  if (COVERAGE) await attachTokenTwin(client, name, opts);
-  return client;
+  const client = new Client({ name, version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+  if (http) {
+    const close = client.close.bind(client);
+    client.close = async () => {
+      try { if (http.sessionId) await http.terminateSession(); }
+      finally { await close(); }
+    };
+  }
+  try {
+    await client.connect(transport);
+    await checkLiveServer(client, opts);
+    if (COVERAGE) await attachTokenTwin(client, name, opts);
+    return client;
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 // ─── Token-only coverage (LIVE_TOKEN_COVERAGE=1) ────────────────────
 //
 // Measures which tools work with only Gate/Dashboards tokens (no session cookie). Each
-// suite client gets a twin server with an empty data folder and no cookie. Every tool call
-// goes to the twin first; if it fails, the failure is recorded and the call is repeated on
-// the normal server so the suite carries on with real data. A twin write counts as working
+// suite client gets a twin server with an empty data folder and no cookie. Failed reads
+// can fall back to the normal server. An uncertain mutation is never repeated.
+// A twin write counts as working
 // only when the suite's verifyWrite() proves it. Results are appended to a JSONL file and
 // summarised by scripts/token-coverage-report.ts.
 
 const COVERAGE = process.env.LIVE_TOKEN_COVERAGE === "1";
 const COVERAGE_FILE = process.env.LIVE_TOKEN_COVERAGE_FILE || path.join(os.tmpdir(), "fusebase-token-coverage.jsonl");
-/** Tools that change the session itself: applied to both servers. */
-const SESSION_TOOLS = new Set(["set_tool_tier", "switch_active_profile"]);
-/**
- * Tools that act on the local machine (profiles, guides, CLI), not on FuseBase: sent only to the
- * normal server. Keep in step with LOCAL in scripts/token-coverage-report.ts.
- */
-const isLocalTool = (name: string) =>
-  name.startsWith("fusebase_cli_") ||
-  ["refresh_auth", "list_agent_profiles", "check_session_health", "check_version", "search_guides", "get_guide", "list_guide_sections"].includes(name);
+const coverageSource = COVERAGE ? sourceIdentity(ROOT_DIR) : undefined;
+let coverageFlushed = false;
 const tokenTwins = new WeakMap<Client, Client>();
 const suiteName = path.basename(process.argv[1] ?? "unknown", ".ts");
 
-interface CoverageCall {
-  suite: string;
-  tool: string;
-  ok: boolean;
-  write: boolean;
-  writeId?: number;
-  /** For a write made by the twin: how the suite proved it. */
-  verified?: "read-back" | "exempt" | "cleanup" | "unproven";
-  error?: string;
-  /** The normal server failed too, so this failure isn't about tokens. */
-  bothFailed?: boolean;
-  at: string;
-}
 const coverage: CoverageCall[] = [];
 
-async function attachTokenTwin(client: Client, name: string, opts: { tier?: "core" | "all"; env?: Record<string, string> }): Promise<void> {
+async function attachTokenTwin(client: Client, name: string, opts: ConnectionOptions): Promise<void> {
   const emptyDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "fusebase-token-only-"));
-  const twin = new Client({ name: name + "-token-only", version: "1.0.0" }, { capabilities: {} });
-  await twin.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: [path.join(ROOT_DIR, "dist", "index.js")],
-    env: {
-      ...(process.env as Record<string, string>),
-      FUSEBASE_TOOLS: opts.tier ?? "all",
-      ...opts.env,
-      FUSEBASE_DATA_DIR: emptyDataDir,
-      FUSEBASE_COOKIE: "",
-    },
-    stderr: process.env.LIVE_TEST_VERBOSE ? "inherit" : "ignore",
-  }));
-  const health = await parseToolResult("check_session_health", await twin.callTool({ name: "check_session_health", arguments: {} }));
-  const mode = JSON.stringify(health);
-  if (!/DIRECT_TOKEN/.test(mode) || /HYBRID|SESSION_COOKIE/.test(mode)) {
-    throw new AssertionError("❌ token-only twin is not in token-only mode: " + mode.slice(0, 300));
+  const twin = new Client({ name: name + "-token-only", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+  try {
+    await twin.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(ROOT_DIR, "dist", "index.js")],
+      env: {
+        ...(process.env as Record<string, string>),
+        FUSEBASE_TOOLS: opts.tier ?? "all",
+        ...opts.env,
+        FUSEBASE_NO_DOTENV: "1",
+        FUSEBASE_OP_ENVIRONMENT_ID: "",
+        FUSEBASE_DATA_DIR: emptyDataDir,
+        FUSEBASE_COOKIE: "",
+      },
+      stderr: process.env.LIVE_TEST_VERBOSE ? "inherit" : "ignore",
+    }));
+    await checkLiveServer(twin, opts);
+    const health = await parseToolResult("check_session_health", await twin.callTool({ name: "check_session_health", arguments: {} }));
+    const connected = z.object({ authMode: z.literal("DIRECT_TOKEN"), authenticated: z.literal(true), tenantMismatch: z.literal(false) });
+    if (!connected.safeParse(health).success) throw new AssertionError("Token-only comparison requires a verified token profile for the sandbox organization.");
+  } catch (error) {
+    await twin.close().catch(() => undefined);
+    fs.rmSync(emptyDataDir, { recursive: true, force: true });
+    throw error;
   }
   tokenTwins.set(client, twin);
   const close = client.close.bind(client);
   client.close = async () => {
     await twin.close().catch(() => undefined);
-    fs.rmSync(emptyDataDir, { recursive: true, force: true });
-    return close();
+    try { fs.rmSync(emptyDataDir, { recursive: true, force: true }); }
+    finally { await close(); }
   };
   console.log("🪙 token-only coverage: twin server connected (" + name + ")");
 }
 
-/** Try the call on the token-only twin; return undefined (after recording why) if it fails. */
-async function callOnTwin(twin: Client, name: string, args: Record<string, unknown>): Promise<{ data: any } | undefined> {
-  const at = callSite();
+type ComparisonResult = { ok: true; data: unknown; call: CoverageCall } | { ok: false; call: CoverageCall };
+
+/** A read may fall back. Keep the exact comparison record across concurrent completions. */
+async function callOnTwin(twin: Client, name: string, args: Record<string, unknown>, timeout?: number): Promise<ComparisonResult> {
   const write = !isReadOperation(name, args);
-  return coverageAttempt(write, async () => {
-  try {
-    const invoke = async () => parseToolResult(name, await twin.callTool({ name, arguments: args }));
-    const data = await (write ? journalMutation(name, args, invoke) : invoke());
-    coverage.push({ suite: suiteName, tool: name, ok: true, write, writeId: write ? writes.length + 1 : undefined, at });
-    return { data };
-  } catch (err) {
-    const error = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").slice(0, 300);
-    coverage.push({ suite: suiteName, tool: name, ok: false, write, error, at });
-    throw err;
-  }
-  }, async () => undefined);
+  const call: CoverageCall = { suite: suiteName, tool: name, ok: false, write, at: callSite() };
+  coverage.push(call);
+  return coverageAttempt<ComparisonResult>(write, async () => {
+    try {
+      const invoke = async () => parseToolResult(name, await twin.callTool({ name, arguments: args },
+        timeout === undefined ? undefined : { timeout }));
+      const data = await (write ? journalMutation(name, args, invoke) : invoke());
+      call.ok = true;
+      return { ok: true, data, call };
+    } catch (err) {
+      call.error = publicErrorMessage(err).replace(/\s+/g, " ").slice(0, 300);
+      throw err;
+    }
+  }, async () => ({ ok: false, call }));
 }
 
-/** Append this suite's calls, plus a line saying whether the suite ran to the end. */
+/** A completion line ends each suite, including suites that stopped early. */
 function flushCoverage(completed: boolean): void {
-  if (!COVERAGE) return;
-  for (const c of coverage) {
-    if (c.writeId === undefined) continue;
-    const w = writes.find((x) => x.id === c.writeId);
-    c.verified = w?.proof ? "read-back" : w?.exempt ? "exempt" : w?.cleanup ? "cleanup" : "unproven";
-  }
-  const lines = [...coverage.map((c) => JSON.stringify(c)), JSON.stringify({ suite: suiteName, completed })];
-  fs.appendFileSync(COVERAGE_FILE, lines.join("\n") + "\n");
+  if (!coverageSource || coverageFlushed) return;
+  const current = sourceIdentity(ROOT_DIR);
+  const sourceChanged = current.commit !== coverageSource.commit || current.sourceHash !== coverageSource.sourceHash;
+  const proof = new Map(writes.map(write => [write.id, write]));
+  const lines = coverage.map(call => JSON.stringify(withProof(call, proof)));
+  lines.push(JSON.stringify({
+    suite: suiteName, completed: completed && !sourceChanged, finishedAt: new Date().toISOString(),
+    source: coverageSource, sourceChanged, runId: process.env.LIVE_RUN_ID,
+  }));
+  fs.mkdirSync(path.dirname(COVERAGE_FILE), { recursive: true });
+  fs.appendFileSync(COVERAGE_FILE, lines.join("\n") + "\n", { mode: 0o600 });
+  coverageFlushed = true;
   console.log("🪙 token-only coverage: " + coverage.length + " calls recorded in " + COVERAGE_FILE);
+  if (sourceChanged) throw new AssertionError("Source changed during token-only comparison. Retain the log and rerun against unchanged source.");
 }
 
 export class ToolError extends Error {
@@ -277,7 +311,9 @@ export function isErrorPayload(data: unknown): boolean {
  * flagged isError, when the text starts with "Error", or when the JSON payload is an
  * error envelope ({ error: ... } / { success: false }).
  */
-export async function callTool(client: Client, name: string, args: Record<string, unknown> = {}, options: { timeoutMs?: number } = {}): Promise<any> {
+export function callTool(client: Client, name: "list_flow_runs", args: { runId: string }, options?: { timeoutMs?: number }): Promise<FlowRun>;
+export function callTool<K extends string>(client: Client, name: K, args?: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<LiveResult<K>>;
+export async function callTool(client: Client, name: string, args: Record<string, unknown> = {}, options: { timeoutMs?: number } = {}): Promise<unknown> {
   stats.executedTools.add(name);
   const twin = tokenTwins.get(client);
   let twinFailure: CoverageCall | undefined;
@@ -285,19 +321,19 @@ export async function callTool(client: Client, name: string, args: Record<string
     await parseToolResult(name, await twin.callTool({ name, arguments: args }));
   } else if (twin && !isLocalTool(name)) {
     const proofRead = readCallsInVerification !== undefined && isReadOperation(name, args);
-    const viaTwin = await callOnTwin(twin, name, args);
+    const viaTwin = await callOnTwin(twin, name, args, options.timeoutMs);
     // A read that proves a write takes its answer from the normal server (the ground truth);
     // the twin's answer is only recorded, so a token-mode read gap can't fake or block a proof.
-    if (viaTwin && !proofRead) {
+    if (viaTwin.ok && !proofRead) {
       noteRead(name, args);
-      noteWrite(name, args);
+      viaTwin.call.writeId = noteWrite(name, args);
       return viaTwin.data;
     }
-    if (!viaTwin) twinFailure = coverage[coverage.length - 1];
+    if (!viaTwin.ok) twinFailure = viaTwin.call;
   }
-  let data: any;
+  let data: unknown;
   try {
-    const invoke = async () => parseToolResult(name, await client.callTool({ name, arguments: args }, undefined,
+    const invoke = async () => parseToolResult(name, await client.callTool({ name, arguments: args },
       options.timeoutMs === undefined ? undefined : { timeout: options.timeoutMs }));
     data = await (isReadOperation(name, args) || isLocalTool(name) || SESSION_TOOLS.has(name) ? invoke() : journalMutation(name, args, invoke));
   } catch (err) {
@@ -312,10 +348,11 @@ export async function callTool(client: Client, name: string, args: Record<string
   return data;
 }
 
-async function parseToolResult(name: string, res: Awaited<ReturnType<Client["callTool"]>>): Promise<any> {
-  const text = (res.content as any)?.[0]?.text;
+async function parseToolResult(name: string, res: Awaited<ReturnType<Client["callTool"]>>): Promise<unknown> {
+  const first: unknown = Array.isArray(res.content) ? res.content[0] : undefined;
+  const text = first && typeof first === "object" && "text" in first ? first.text : undefined;
   if (res.isError) throw new ToolError(name, String(text ?? "unknown error"));
-  if (typeof text !== "string") return (res.content as any)?.[0];
+  if (typeof text !== "string") return first;
   if (/^\s*Error\b/.test(text)) throw new ToolError(name, text);
   let data: unknown;
   try {
@@ -342,7 +379,11 @@ export async function readViewRepresentations(client: Client, dashboardId: strin
     target: "dashboards",
     args: { dashboardId, viewId },
   });
-  const view = res?.data?.data ?? res?.data ?? res;
+  assertObject(res, "getDashboardView result");
+  const data = res.data ?? res;
+  assertObject(data, "getDashboardView data");
+  const view = data.data ?? data;
+  assertObject(view, "getDashboardView view");
   assertArray(view?.representations, `getDashboardView(${viewId}).representations`);
   return view.representations as ViewRepresentation[];
 }
@@ -414,9 +455,11 @@ function noteRead(name: string, args: Record<string, unknown>): void {
   if (isReadOperation(name, args) && readCallsInVerification) readCallsInVerification.push(name);
 }
 
-function noteWrite(name: string, args: Record<string, unknown>): void {
+function noteWrite(name: string, args: Record<string, unknown>): number | undefined {
   if (!isReadOperation(name, args) && !SESSION_TOOLS.has(name) && (!isLocalTool(name) || /^fusebase_cli_(init|deploy|app_update|secret_create|sidecar_add|sidecar_remove)$/.test(name))) {
-    writes.push({ id: writes.length + 1, tool: name, args: summarizeArgs(args), at: callSite(), cleanup: inCleanup || undefined });
+    const id = writes.length + 1;
+    writes.push({ id, tool: name, args: summarizeArgs(args), at: callSite(), cleanup: inCleanup || undefined });
+    return id;
   }
 }
 
@@ -507,7 +550,7 @@ export function runSuite(title: string, main: () => Promise<void>): void {
     .then(() => {
       if (cleanupFailures.length) throw new AggregateError(cleanupFailures, "Cleanup failed; fixture journal retained");
       const unproven = writeReport();
-      flushCoverage(unproven.length === 0 || process.env.LIVE_VERIFY_WRITES === "report");
+      flushCoverage(unproven.length === 0);
       if (unproven.length > 0 && process.env.LIVE_VERIFY_WRITES !== "report") {
         throw new AssertionError("❌ " + unproven.length + " write(s) were not proven by a fresh read (listed above). Add verifyWrite() after each, or noReadBack() with a reason.");
       }
@@ -524,8 +567,8 @@ export function runSuite(title: string, main: () => Promise<void>): void {
       } catch (e) {
         console.error("⚠️  could not write token coverage:", e);
       }
-      console.error(`\n❌ ${title} FAILED after ${stats.passed}/${stats.total} assertions:\n`, err instanceof Error ? err.message : err);
-      if (err instanceof Error && !(err instanceof AssertionError) && !(err instanceof ToolError)) console.error(err.stack);
+      console.error(`\n❌ ${title} FAILED after ${stats.passed}/${stats.total} assertions:\n`, publicErrorMessage(err));
+      if (err instanceof Error && process.env.LIVE_TEST_VERBOSE) console.error(publicErrorMessage(err.stack));
       process.exit(1);
     });
 }

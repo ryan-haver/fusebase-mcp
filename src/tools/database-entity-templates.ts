@@ -1,27 +1,25 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse } from "./helpers.js";
 
-export function registerDatabaseEntityTemplatesTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerDatabaseEntityTemplatesTools(server: McpServer, getClient: ClientProvider): void {
   // === Database Entity Templates ===
 
   registerAnnotatedTool(server,
     "get_database_entity_templates",
-    "Get all master database and dashboard entity templates available in the organization (including All workspaces, All portals, All forms, Custom table, and All clients). Shows root_entity mappings and complete JSON schema definitions.",
+    "Get schema templates for system and custom tables. The Dashboards token route returns nextPage. With a web session omit pagination to request the web catalog.",
     {
+      page: z.number().int().positive().default(1).describe("Page number on the Dashboards gateway"),
+      limit: z.number().int().min(1).max(100).default(20).describe("Maximum templates per page on the Dashboards gateway"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ profile }) => {
-      const client = getClient(profile);
+    async ({ profile, page, limit }) => {
+      const client = await getClient(profile);
       try {
-        const templates = await client.getDatabaseEntityTemplates();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(templates, null, 2) },
-          ],
-        };
+        const templates = await client.getDatabaseEntityTemplates(page, limit);
+        return jsonResponse(templates, "templates");
       } catch (error) {
         return errorResult(error);
       }

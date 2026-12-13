@@ -1,11 +1,6 @@
-# Fusebase API — Complete Endpoint Reference
+# FuseBase web API observations from September 15, 2026
 
-> **This is the official reference for all discovered Fusebase API endpoints.**
-> Update this document when new endpoints are discovered or new tools are implemented.
->
-> Source: live endpoint testing (182 method/route checks).
-> Cross-referenced against 175 implemented MCP tools (34 Core, 141 Extended).
-> Last updated: 2026-09-15
+This historical project inventory covers 182 method and route checks against the 175 tools available at the time. Some web routes have since changed. For current implementation details see [tool coverage](TOOLS.md), [token routing](TOKEN-ROUTES.md) and [upstream compatibility](UPSTREAM-COMPATIBILITY.md). Use the scoped upstream catalog for current MCP operation schemas.
 
 ---
 

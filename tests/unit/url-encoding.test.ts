@@ -14,7 +14,7 @@ function stubFetch() {
   const urls: string[] = [];
   const fetchMock = vi.fn(async (url: string | URL) => {
     urls.push(String(url));
-    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    return Response.json({ success: true });
   });
   vi.stubGlobal("fetch", fetchMock);
   return urls;
@@ -51,6 +51,8 @@ describe("apiPath", () => {
     expect(() => apiPath`/a/${""}/b`).toThrow(/empty string/);
     expect(() => apiPath`/a/${undefined}/b`).toThrow(/undefined/);
     expect(() => apiPath`/a/${null}/b`).toThrow(/null/);
+    expect(() => apiPath`/a/${"."}/b`).toThrow(/identifier/);
+    expect(() => apiPath`/a/${".."}/b`).toThrow(/identifier/);
   });
 });
 
@@ -64,7 +66,7 @@ describe("FusebaseClient path-ID encoding (SEC-5)", () => {
 
   it("getPage cannot be redirected by a traversal noteId or workspaceId", async () => {
     const urls = stubFetch();
-    await client().getPage(EVIL, EVIL);
+    await expect(client().getPage(EVIL, EVIL)).rejects.toThrow(/missing or repeated ID/);
     expect(pathOf(urls[0])).toBe(`/v2/api/web-editor/space/${EVIL_ENC}/note/${EVIL_ENC}`);
   });
 

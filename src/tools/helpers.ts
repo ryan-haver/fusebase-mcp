@@ -2,32 +2,34 @@
  * Shared helpers and utilities for MCP tools.
  */
 
-import * as path from "path";
 import TurndownService from "turndown";
-import { getDataDir } from "../crypto.js";
+export { downloadRoot, resolveDownloadPath } from "../attachments.js";
 import { publicErrorMessage } from "../error-redaction.js";
 
 
-/** Directory that download_attachment may write into (FUSEBASE_DOWNLOAD_DIR or data/downloads). */
-export function downloadRoot(): string {
-  return path.resolve(process.env.FUSEBASE_DOWNLOAD_DIR || path.join(getDataDir(), "downloads"));
+/** Object payloads are usable by code and by clients that only render text. */
+export function jsonResult(data: Record<string, unknown>) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(data) }],
+    structuredContent: data,
+  };
 }
 
-/**
- * Resolve where a downloaded attachment may be written. Both the filename and outputPath
- * come from tool arguments, so the result must stay inside downloadRoot(): the filename
- * is reduced to its base name, and outputPath is resolved relative to the root.
- */
-export function resolveDownloadPath(filename: string, outputPath?: string): string {
-  const root = downloadRoot();
-  const target = outputPath
-    ? path.resolve(root, outputPath)
-    // eslint-disable-next-line no-control-regex -- stripping control characters from a remote filename is the point
-    : path.join(root, path.basename(filename.replace(/\\/g, "/")).replace(/[\x00-\x1f]/g, "") || "attachment");
-  if (!target.startsWith(root + path.sep)) {
-    throw new Error(`Refusing to write outside the download directory (${root}). Use a path inside it, or set FUSEBASE_DOWNLOAD_DIR.`);
+/** Preserve the original text shape while exposing stable object keys for arrays and scalars. */
+export function jsonResponse(value: unknown, key = "result") {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return jsonResult(value as Record<string, unknown>);
   }
-  return target;
+  return namedResult(value, key);
+}
+
+/** Use a predictable field for API values whose shape varies by query or service version. */
+export function namedResult<T>(value: T, key: string) {
+  const data = value ?? null;
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(data) }],
+    structuredContent: { [key]: data },
+  };
 }
 
 export function errorResult(error: unknown) {

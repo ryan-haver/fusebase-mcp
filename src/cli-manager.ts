@@ -3,6 +3,7 @@
  * Handles detection, installation guidance, and execution of the official FuseBase CLI (`fusebase`).
  */
 
+import { checkCancelled, reportProgress, requestSignal } from "./request-context.js";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { publicErrorMessage } from "./error-redaction.js";
@@ -212,6 +213,7 @@ export class FusebaseCliManager {
     cwd?: string,
     timeoutMs: number = 30000,
   ): Promise<{ success: boolean; stdout: string; stderr: string; exitCode: number | null }> {
+    checkCancelled();
     const cliPath = this.getCliPath();
     if (!cliPath) {
       return {
@@ -233,6 +235,8 @@ export class FusebaseCliManager {
 
     type Result = { success: boolean; stdout: string; stderr: string; exitCode: number | null };
     return new Promise<Result>((resolve) => {
+      reportProgress("Running FuseBase CLI");
+      const signal = requestSignal();
       const child = spawn(invocation.command, invocation.args, {
         cwd: workingDir,
         shell: invocation.shell,
@@ -244,14 +248,30 @@ export class FusebaseCliManager {
       let stderr = "";
       let settled = false;
 
-      const onStdout = (data: Buffer | string) => { stdout += data.toString(); };
-      const onStderr = (data: Buffer | string) => { stderr += data.toString(); };
+      let received = 0;
+      const collect = (data: string | Buffer, stream: "out" | "err") => {
+        received += Buffer.byteLength(data);
+        if (received > 4 * 1024 * 1024) {
+          this.killProcessTree(child);
+          finish({ success: false, stdout: "", stderr: "CLI output exceeds 4 MiB. Reduce the requested output and verify any changes.", exitCode: -5 });
+          return;
+        }
+        if (stream === "out") stdout += data.toString();
+        else stderr += data.toString();
+      };
+      const onStdout = (data: Buffer | string) => collect(data, "out");
+      const onStderr = (data: Buffer | string) => collect(data, "err");
+      const onAbort = () => {
+        this.killProcessTree(child);
+        finish({ success: false, stdout: "", stderr: "CLI request cancelled. Verify any changes before retrying.", exitCode: -6 });
+      };
 
       /** Resolve exactly once, then detach every listener this call added. */
       const finish = (result: Result) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         child.stdout?.off("data", onStdout);
         child.stderr?.off("data", onStderr);
         child.off("close", onClose);
@@ -278,10 +298,14 @@ export class FusebaseCliManager {
         });
       }, timeoutMs);
 
+      child.stdout?.setEncoding?.("utf8");
+      child.stderr?.setEncoding?.("utf8");
       child.stdout?.on("data", onStdout);
       child.stderr?.on("data", onStderr);
       child.on("close", onClose);
       child.on("error", onError);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 

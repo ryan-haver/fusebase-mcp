@@ -1,5 +1,5 @@
 /** Public diagnostics only. Never apply this to successful API data or created tokens. */
-const SECRET_FIELD = /(["']?(?:authorization|proxy-authorization|cookie|set-cookie|x-secret|x-api-key|api[-_]?key|(?:access[-_]?|refresh[-_]?|id[-_]?)token|password|secret|client[-_]?secret|eversessionid|session[-_]?id|confirmEmail)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,}\]]+)/gi;
+const SECRET_FIELD = /(["']?(?:authorization|proxy-authorization|cookie|set-cookie|x-secret|x-api-key|api[-_]?key|(?:(?:access|refresh|id)[-_]?)?token|password|secret|client[-_]?secret|eversessionid|session[-_]?id|confirmEmail)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,}\]]+)/gi;
 
 /** Remove userinfo, queries and fragments from diagnostic URLs, including magic links. */
 export function redactDiagnosticUrl(value: string): string {

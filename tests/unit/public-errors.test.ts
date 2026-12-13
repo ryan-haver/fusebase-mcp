@@ -3,9 +3,8 @@ import { FusebaseClient } from "../../src/client.js";
 import { errorResult } from "../../src/tools/helpers.js";
 import { redactUpstreamDetail } from "../../src/gate-bridge.js";
 import { startServer, fakeClient } from "./helpers/server.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { registerAnnotatedTool } from "../../src/tools/registry.js";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -86,8 +85,8 @@ describe("REV-02: public error boundaries", () => {
 
 it("redacts errors embedded in session health results", async () => {
   const session = await startServer(fakeClient({
-    gateBridge: {isConfigured:true, getIdentity:async () => {throw new Error("Authorization: Bearer SYNTHETIC_HEALTH\nstatus 403");}},
-    listWorkspaces: async () => [],
+    gateBridge: {isConfigured:true, hasGate:true, whoami:async () => {throw new Error("Authorization: Bearer SYNTHETIC_HEALTH\nstatus 403");}},
+    listWebWorkspaces: async () => [],
   }));
   try {
     const result = await session.callText("check_session_health", {});
@@ -98,7 +97,7 @@ it("redacts errors embedded in session health results", async () => {
 it("redacts partial swarm errors while retaining created artifact IDs", async () => {
   const session = await startServer(fakeClient({createDatabase:async () => {throw new Error("Authorization: Bearer SYNTHETIC_SWARM\nstatus 403");}}), {tier:"all"});
   try {
-    const result = await session.callText("fusebase_swarm_init", {workspaceId:"workspace",title:"QA"});
+    const result = await session.callText("fusebase_swarm_init", {title:"QA"});
     expect(result.isError).toBe(true);
     expect(result.text).not.toContain("SYNTHETIC_SWARM");
     expect(result.text).toContain("created");

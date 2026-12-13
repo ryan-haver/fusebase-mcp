@@ -1,5 +1,7 @@
 # Token-only tool coverage
 
+Use [current routes](TOKEN-ROUTES.md) and the [generated reference](TOOLS.md) for this checkout. The following results predate the expanded Gate and Dashboards bridges.
+
 > Historical measured coverage. The 2026-11-03 remediation changes the runner to stop on uncertain
 > token mutations instead of replaying them with cookie credentials. These figures are not a fresh
 > validation of that changed runner. A new measurement must record its source identity and cleanup evidence.

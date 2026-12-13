@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, namedResult } from "./helpers.js";
 
-export function registerActivepiecesFlowMutationsTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerActivepiecesFlowMutationsTools(server: McpServer, getClient: ClientProvider): void {
   // === ActivePieces Flow Mutations ===
 
   registerAnnotatedTool(server,
@@ -17,14 +17,10 @@ export function registerActivepiecesFlowMutationsTools(server: McpServer, getCli
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ displayName, folderId, projectId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const flow = await client.createAutomationFlow(displayName, folderId, projectId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(flow, null, 2) },
-          ],
-        };
+        return namedResult(flow, "flow");
       } catch (error) {
         return errorResult(error);
       }
@@ -43,14 +39,10 @@ export function registerActivepiecesFlowMutationsTools(server: McpServer, getCli
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ flowId, type, status, displayName, request, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.updateAutomationFlow(flowId, { type, status, displayName, request });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return namedResult(result, "flow");
       } catch (error) {
         return errorResult(error);
       }
@@ -65,11 +57,12 @@ export function registerActivepiecesFlowMutationsTools(server: McpServer, getCli
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ flowId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         await client.deleteAutomationFlow(flowId);
         // The API answers with an empty body; report the outcome explicitly.
         return {
+          structuredContent: { success: true, flowId },
           content: [
             { type: "text" as const, text: `Automation flow ${flowId} deleted successfully.` },
           ],
@@ -89,14 +82,10 @@ export function registerActivepiecesFlowMutationsTools(server: McpServer, getCli
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ flowId, payload = {}, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.triggerAutomationFlow(flowId, payload);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return namedResult(result, "trigger");
       } catch (error) {
         return errorResult(error);
       }

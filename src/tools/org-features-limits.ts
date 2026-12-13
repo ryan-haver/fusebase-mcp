@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse } from "./helpers.js";
 
-export function registerOrgFeaturesLimitsTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerOrgFeaturesLimitsTools(server: McpServer, getClient: ClientProvider): void {
   // === Org Features & Limits ===
 
   registerAnnotatedTool(server,
@@ -13,14 +13,10 @@ export function registerOrgFeaturesLimitsTools(server: McpServer, getClient: (pr
     {
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const limits = await client.getOrgLimits();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(limits, null, 2) },
-          ],
-        };
+        return jsonResponse(limits, "limits");
       } catch (error) {
         return errorResult(error);
       }
@@ -33,14 +29,10 @@ export function registerOrgFeaturesLimitsTools(server: McpServer, getClient: (pr
     {
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const summary = await client.getUsageSummary();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(summary, null, 2) },
-          ],
-        };
+        return jsonResponse(summary, "summary");
       } catch (error) {
         return errorResult(error);
       }

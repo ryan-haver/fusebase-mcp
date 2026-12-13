@@ -1,4 +1,7 @@
-import { version } from "./version.js";
+import { z } from "zod";
+import { sharedOperation } from "./request-context.js";
+import { GatewayRpc, type Gateway } from "./gateway-rpc.js";
+export { parseSseMessages } from "./gateway-rpc.js";
 /**
  * FuseBase Gate & Dashboards Direct MCP Bridge
  *
@@ -8,12 +11,12 @@ import { version } from "./version.js";
  *   - Dashboards MCP: https://dashboards-mcp.thefusebase.com/mcp
  *
  * Supports token authentication (Authorization: Bearer <token>), automatic session
- * negotiation (mcp-session-id), tenant identity auto-discovery (whoami), and execution
+ * negotiation (server/discover with legacy initialize fallback), tenant identity auto-discovery (whoami), and execution
  * of official platform operations.
  */
 
 import type { FusebaseFolder, FusebaseNote, FusebaseWorkspace } from "./types.js";
-import { publicErrorMessage, redactUpstreamDetail } from "./error-redaction.js";
+
 export { redactUpstreamDetail } from "./error-redaction.js";
 
 export interface GateBridgeConfig {
@@ -26,6 +29,8 @@ export interface GateBridgeConfig {
   useEnvironment?: boolean;
   /** Per-request timeout in ms (default 30 s, or GATE_MCP_TIMEOUT_MS). */
   timeoutMs?: number;
+  /** Decompressed JSON or SSE bytes for one RPC. */
+  maxResponseBytes?: number;
 }
 
 export interface GateIdentity {
@@ -36,6 +41,56 @@ export interface GateIdentity {
   permissions: string[];
   serverName: string;
   serverVersion: string;
+}
+
+const org = z.looseObject({ id: z.string().nullish(), orgDomain: z.string().nullish() });
+const identityPayload = z.looseObject({
+  org: org.nullish(),
+  auth: z.looseObject({
+    org: org.nullish(),
+    subject: z.looseObject({ userId: z.union([z.string(), z.number()]).nullish() }).nullish(),
+    permissions: z.array(z.string()).nullish(),
+    scopes: z.array(z.looseObject({ scope_type: z.string().optional(), scope_id: z.string().optional() })).nullish(),
+  }).nullish(),
+  defaults: z.looseObject({
+    defaultWorkspaceId: z.string().nullish(),
+    toolArgs: z.looseObject({
+      orgId: z.string().optional(), scope_id: z.string().optional(), scope_type: z.string().optional(),
+    }).nullish(),
+  }).nullish(),
+  hosts: z.looseObject({ fusebaseWebClientHost: z.string().nullish() }).nullish(),
+  server: z.looseObject({ name: z.string().optional(), version: z.string().optional() }).nullish(),
+});
+export type GatewayWhoami = z.infer<typeof identityPayload>;
+
+export class GatewayIdentityError extends Error {
+  constructor() { super("Gateway identity must identify exactly one FuseBase organization. Check the token scope."); }
+}
+
+export function gatewayIdentity(value: GatewayWhoami): GateIdentity {
+  const defaults = value.defaults?.toolArgs;
+  const ids = new Set([value.auth?.org?.id, value.org?.id, defaults?.orgId,
+    defaults?.scope_type === "org" ? defaults.scope_id : undefined]
+    .map(id => id?.trim()).filter((id): id is string => Boolean(id)));
+  if (!ids.size) {
+    for (const scope of value.auth?.scopes ?? []) {
+      if (scope.scope_type === "org" && scope.scope_id?.trim()) ids.add(scope.scope_id.trim());
+    }
+  }
+  // Older gateways can omit scope_type. Only use that legacy hint if no organization was reported.
+  if (!ids.size && !defaults?.scope_type && defaults?.scope_id?.trim()) ids.add(defaults.scope_id.trim());
+  if (ids.size !== 1) throw new GatewayIdentityError();
+  const [orgId] = ids;
+  const base = value.hosts?.fusebaseWebClientHost;
+  const orgDomain = value.org?.orgDomain || value.auth?.org?.orgDomain || (orgId && base ? `${orgId}.${base}` : undefined);
+  return {
+    orgId, orgDomain,
+    userId: value.auth?.subject?.userId?.toString(),
+    defaultWorkspaceId: value.defaults?.defaultWorkspaceId || undefined,
+    permissions: value.auth?.permissions ?? [],
+    serverName: value.server?.name || "fusebase-gateway",
+    serverVersion: value.server?.version || "unknown",
+  };
 }
 
 export interface UpstreamToolSummary {
@@ -50,223 +105,60 @@ export interface UpstreamToolSummary {
 export type UpstreamSchemaMode = "input" | "output" | "both" | "summary" | "full";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 
-/**
- * Error text meaning the MCP session is gone and a new one must be negotiated. The Gate
- * has been seen to answer "Missing session"; the rest are the MCP SDK's
- * StreamableHTTPServerTransport wordings ("Session not found", "Mcp-Session-Id header is
- * required", "No valid session ID provided").
- */
-const SESSION_MISSING = /missing session|session not found|no valid session|invalid session|session (?:id )?(?:has )?expired|mcp-session-id header is required/i;
-
-function describeRpc(payload: Record<string, unknown>): string {
-  const params = payload.params as { name?: unknown; arguments?: { opId?: unknown } } | undefined;
-  return [payload.method, params?.name, params?.arguments?.opId].filter((p) => typeof p === "string").join(" ");
-}
-
-function describeUpstreamError(err: unknown): string {
-  if (typeof err === "string") return redactUpstreamDetail(err);
-  if (err && typeof err === "object") {
-    const { code, message } = err as { code?: unknown; message?: unknown };
-    if (typeof message === "string") return redactUpstreamDetail(code !== undefined ? `${String(code)}: ${message}` : message);
+function positiveLimit(value: number | string, name: string): number {
+  if (!/^\d+$/.test(String(value)) || Number(value) <= 0 || Number(value) > 2_147_483_647) {
+    throw new Error(`${name} must be a positive integer no greater than 2147483647.`);
   }
-  return redactUpstreamDetail(JSON.stringify(err));
-}
-
-/** Split an SSE stream into events and return each event's `data` payload parsed as JSON. */
-export function parseSseMessages(text: string): unknown[] {
-  const messages: unknown[] = [];
-  for (const event of text.replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
-    const data = event
-      .split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).replace(/^ /, ""));
-    if (data.length === 0) continue;
-    try {
-      const parsed = JSON.parse(data.join("\n"));
-      if (Array.isArray(parsed)) messages.push(...parsed);
-      else messages.push(parsed);
-    } catch {
-      // Not JSON (e.g. a keep-alive); skip it.
-    }
-  }
-  return messages;
-}
-
-function isRpcResponse(m: unknown): m is Record<string, unknown> {
-  return Boolean(m) && typeof m === "object" && ("result" in (m as object) || "error" in (m as object));
-}
-
-/** Parse a Streamable HTTP response body (JSON or SSE) into the JSON-RPC response for `id`. */
-function parseRpcBody(text: string, contentType: string | null, id: unknown): any {
-  const isSse = contentType?.includes("text/event-stream") ?? false;
-  if (!isSse) {
-    try {
-      return JSON.parse(text);
-    } catch {
-      if (!/^(?:data|event|id|retry):/m.test(text)) return { raw: text };
-    }
-  }
-  const responses = parseSseMessages(text).filter(isRpcResponse);
-  const match = id === undefined ? responses[0] : responses.find((m) => m.id === id);
-  if (match) return match;
-  if (text.trim() === "") return {};
-  if (id !== undefined && responses.length > 0) {
-    throw new Error(`No JSON-RPC response with id ${String(id)} in event stream: ${redactUpstreamDetail(text)}`);
-  }
-  return { raw: text };
-}
-
-/** True when the response says the MCP session is missing or expired. */
-function isSessionMissing(status: number, json: any, text: string): boolean {
-  if (json?.error) {
-    return SESSION_MISSING.test(String(json.error.message ?? "")) || SESSION_MISSING.test(JSON.stringify(json.error));
-  }
-  // Only a transport-level rejection, never a successful result whose content happens
-  // to contain these words (e.g. a note's text).
-  return status >= 400 && !json?.result && SESSION_MISSING.test(text);
+  return Number(value);
 }
 
 export class FusebaseGateBridge {
-  private gateUrl: string;
-  private dashboardsUrl: string;
-  private gateToken?: string;
-  private dashboardsToken?: string;
-
-  private gateSessionId?: string;
-  private dashboardsSessionId?: string;
-
-  private cachedIdentity?: GateIdentity;
-  private initPromise?: Promise<GateIdentity>;
-  private reqId: number = 1;
-  private timeoutMs: number;
+  private readonly targets: Partial<Record<Gateway, GatewayRpc>> = {};
+  private readonly identities: Partial<Record<Gateway, Promise<GateIdentity>>> = {};
 
   constructor(config: GateBridgeConfig) {
-    this.gateUrl = config.gateUrl || process.env.GATE_MCP_URL || "https://gate-mcp.thefusebase.com/mcp";
-    this.dashboardsUrl = config.dashboardsUrl || process.env.DASHBOARDS_MCP_URL || "https://dashboards-mcp.thefusebase.com/mcp";
     const env = config.useEnvironment === false ? {} : process.env;
-    this.gateToken = config.gateToken || config.token || env.FUSEBASE_GATE_TOKEN || env.GATE_MCP_TOKEN || env.FUSEBASE_TOKEN;
-    this.dashboardsToken = config.dashboardsToken || config.token || env.FUSEBASE_DASHBOARDS_TOKEN || env.DASHBOARDS_MCP_TOKEN || env.FUSEBASE_TOKEN;
-    const envTimeout = Number(process.env.GATE_MCP_TIMEOUT_MS);
-    this.timeoutMs = config.timeoutMs ?? (envTimeout > 0 ? envTimeout : DEFAULT_TIMEOUT_MS);
+    const gate = config.gateToken || config.token || env.FUSEBASE_GATE_TOKEN || env.GATE_MCP_TOKEN || env.FUSEBASE_TOKEN;
+    const dashboards = config.dashboardsToken || config.token || env.FUSEBASE_DASHBOARDS_TOKEN || env.DASHBOARDS_MCP_TOKEN || env.FUSEBASE_TOKEN;
+    const timeout = positiveLimit(config.timeoutMs ?? process.env.GATE_MCP_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS, "GATE_MCP_TIMEOUT_MS");
+    const maxBytes = positiveLimit(config.maxResponseBytes ?? process.env.GATE_MCP_MAX_RESPONSE_BYTES ?? DEFAULT_MAX_BYTES, "GATE_MCP_MAX_RESPONSE_BYTES");
+    if (gate) {
+      const url = config.gateUrl || process.env.GATE_MCP_URL || "https://gate-mcp.thefusebase.com/mcp";
+      this.targets.gate = new GatewayRpc("gate", url, gate, timeout, maxBytes);
+    }
+    if (dashboards) {
+      const url = config.dashboardsUrl || process.env.DASHBOARDS_MCP_URL || "https://dashboards-mcp.thefusebase.com/mcp";
+      this.targets.dashboards = new GatewayRpc("dashboards", url, dashboards, timeout, maxBytes);
+    }
   }
 
-  get isConfigured(): boolean {
-    return Boolean(this.gateToken || this.dashboardsToken);
+  get isConfigured(): boolean { return this.hasGate || this.hasDashboards; }
+  get hasGate(): boolean { return Boolean(this.targets.gate); }
+  get hasDashboards(): boolean { return Boolean(this.targets.dashboards); }
+  protocolVersion(target: Gateway) { return this.targets[target]?.protocolVersion; }
+
+  /** Limit a single client to verified routes without mutating the shared bridge or reconnecting. */
+  forTargets(verified: ReadonlySet<Gateway>): FusebaseGateBridge {
+    const subset = new FusebaseGateBridge({ useEnvironment: false });
+    for (const target of verified) {
+      subset.targets[target] = this.rpc(target);
+      subset.identities[target] = this.identities[target];
+    }
+    return subset;
   }
 
-  get hasGate(): boolean {
-    return Boolean(this.gateToken);
+  private rpc(target: Gateway = this.hasGate ? "gate" : "dashboards") {
+    const rpc = this.targets[target];
+    if (!rpc) throw new Error(`No token configured for target '${target}'. Set FUSEBASE_${target.toUpperCase()}_TOKEN.`);
+    return rpc;
   }
 
-  get hasDashboards(): boolean {
-    return Boolean(this.dashboardsToken);
-  }
-
-  /** Send low-level JSON-RPC message over Streamable HTTP */
-  private async postJsonRpc(
-    target: "gate" | "dashboards",
-    payload: Record<string, unknown>,
-    retryInitOnMissingSession = true
-  ): Promise<{ data: any; sessionId?: string }> {
-    const url = target === "gate" ? this.gateUrl : this.dashboardsUrl;
-    const token = target === "gate" ? this.gateToken : this.dashboardsToken;
-    let sessionId = target === "gate" ? this.gateSessionId : this.dashboardsSessionId;
-
-    if (!token) {
-      throw new Error(`No token configured for target '${target}'`);
-    }
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Accept": "application/json, text/event-stream",
-      "Authorization": `Bearer ${token}`,
-    };
-
-    // A new session must not carry the (possibly expired) id of the old one.
-    if (sessionId && payload.method !== "initialize") {
-      headers["mcp-session-id"] = sessionId;
-    }
-
-    let res: Response;
-    let text: string;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      text = await res.text();
-    } catch (err: any) {
-      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-        throw new Error(`${target} MCP request '${describeRpc(payload)}' to ${url} timed out after ${this.timeoutMs}ms`, { cause: err });
-      }
-      throw err;
-    }
-
-    const newSessionId = res.headers.get("mcp-session-id");
-    if (newSessionId) {
-      if (target === "gate") this.gateSessionId = newSessionId;
-      else this.dashboardsSessionId = newSessionId;
-      sessionId = newSessionId;
-    }
-
-    const json = parseRpcBody(text, res.headers.get("content-type"), payload.id);
-
-    // Re-initialise and resend only when the server says the session is gone. Any other
-    // error (a 400 validation failure, a 404) is returned as-is: the request may be a
-    // tools/call write, and resending it could apply it twice.
-    if (
-      retryInitOnMissingSession &&
-      payload.method !== "initialize" &&
-      isSessionMissing(res.status, json, text)
-    ) {
-      await this.initTarget(target);
-      return this.postJsonRpc(target, payload, false);
-    }
-
-    if (!res.ok && !json.result && !json.error) {
-      throw new Error(`HTTP ${res.status} from ${url}: ${redactUpstreamDetail(text.slice(0, 2000))}`);
-    }
-
-    return { data: json, sessionId: sessionId || undefined };
-  }
-
-  /** Initialize a specific upstream target session */
-  private async initTarget(target: "gate" | "dashboards"): Promise<string> {
-    const res = await this.postJsonRpc(
-      target,
-      {
-        jsonrpc: "2.0",
-        id: this.reqId++,
-        method: "initialize",
-        params: {
-          protocolVersion: "2024-11-05",
-          clientInfo: { name: "fusebase-mcp-bridge", version },
-          capabilities: {},
-        },
-      },
-      false
-    );
-
-    const sessionId = res.sessionId;
-    if (!sessionId) {
-      throw new Error(`Failed to obtain mcp-session-id from ${target} endpoint`);
-    }
-
-    // Send initialized notification
-    await this.postJsonRpc(
-      target,
-      {
-        jsonrpc: "2.0",
-        method: "notifications/initialized",
-        params: {},
-      },
-      false
-    );
-
-    return sessionId;
+  private async readObject(name: string, args: Record<string, unknown>, target?: Gateway) {
+    const value = await this.rpc(target).call(name, args);
+    if (!isRecord(value)) throw new Error(`Upstream FuseBase [${name}] returned an invalid object.`);
+    return value;
   }
 
   /**
@@ -274,165 +166,42 @@ export class FusebaseGateBridge {
    * one in-flight initialisation; a failed one is forgotten so a later call can retry.
    */
   init(): Promise<GateIdentity> {
-    if (!this.initPromise) {
-      this.initPromise = this.initOnce().catch((err) => {
-        this.initPromise = undefined;
-        throw err;
-      });
-    }
-    return this.initPromise;
+    return this.getIdentity();
   }
 
-  private async initOnce(): Promise<GateIdentity> {
-    if (!this.isConfigured) {
-      throw new Error("FusebaseGateBridge is not configured with any tokens.");
-    }
-
-    const primaryTarget: "gate" | "dashboards" = this.hasGate ? "gate" : "dashboards";
-    await this.initTarget(primaryTarget);
-
-    if (this.hasDashboards && primaryTarget !== "dashboards") {
-      try {
-        await this.initTarget("dashboards");
-      } catch (err: any) {
-        console.error(`[gate-bridge] Dashboards MCP init warning: ${publicErrorMessage(err)}`);
-      }
-    }
-
-    // Query whoami to establish identity
-    const whoamiData = await this.whoami(primaryTarget);
-    let orgId = whoamiData.auth?.org?.id || whoamiData.org?.id || whoamiData.defaults?.toolArgs?.scope_id || "";
-    let orgDomain = whoamiData.org?.orgDomain || whoamiData.auth?.org?.orgDomain;
-
-    // If orgDomain not in primary whoami, check dashboards if available
-    if (!orgDomain && this.hasDashboards) {
-      try {
-        const dashWhoami = await this.whoami("dashboards");
-        if (!orgId) orgId = dashWhoami.auth?.org?.id || dashWhoami.org?.id || "";
-        if (dashWhoami.auth?.org?.orgDomain || dashWhoami.org?.orgDomain) {
-          orgDomain = dashWhoami.auth?.org?.orgDomain || dashWhoami.org?.orgDomain;
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    const hosts = whoamiData.hosts;
-    if (!orgDomain && hosts?.fusebaseWebClientHost && orgId) {
-      orgDomain = `${orgId}.${hosts.fusebaseWebClientHost}`;
-    }
-
-    this.cachedIdentity = {
-      orgId,
-      orgDomain,
-      userId: whoamiData.auth?.subject?.userId,
-      defaultWorkspaceId: whoamiData.defaults?.defaultWorkspaceId,
-      permissions: whoamiData.auth?.permissions || [],
-      serverName: whoamiData.server?.name || "fusebase-gateway",
-      serverVersion: whoamiData.server?.version || "unknown",
-    };
-
-    return this.cachedIdentity;
-  }
-
-  /** Get cached identity or initialize if not cached */
-  async getIdentity(): Promise<GateIdentity> {
-    if (this.cachedIdentity) return this.cachedIdentity;
-    return this.init();
-  }
-
-  /** Call whoami on upstream gateway */
-  async whoami(target?: "gate" | "dashboards"): Promise<Record<string, any>> {
-    const effectiveTarget = target || (this.hasGate ? "gate" : "dashboards");
-    const res = await this.postJsonRpc(effectiveTarget, {
-      jsonrpc: "2.0",
-      id: this.reqId++,
-      method: "tools/call",
-      params: {
-        name: "whoami",
-        arguments: {},
-      },
+  getIdentity(target: Gateway = this.hasGate ? "gate" : "dashboards"): Promise<GateIdentity> {
+    return this.identities[target] ??= sharedOperation(() => this.whoami(target)).then(gatewayIdentity).catch(error => {
+      delete this.identities[target];
+      throw error;
     });
-
-    // MCP-12: an auth failure comes back as a tool result; surface it as an error.
-    if (res.data.error) {
-      throw new Error(`Upstream FuseBase [whoami] error: ${describeUpstreamError(res.data.error)}`);
-    }
-    const text = res.data.result?.content?.[0]?.text;
-    let parsed: any;
-    if (text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = { text };
-      }
-    }
-    if (res.data.result?.isError || (parsed && typeof parsed === "object" && parsed.ok === false)) {
-      throw new Error(`Upstream FuseBase [whoami] error: ${describeUpstreamError(parsed?.error ?? parsed?.text ?? parsed ?? res.data)}`);
-    }
-    return parsed ?? (res.data.result || res.data);
   }
 
-  /** List available operations via upstream tools_list */
-  async toolsList(target?: "gate" | "dashboards"): Promise<UpstreamToolSummary[]> {
-    const effectiveTarget = target || (this.hasGate ? "gate" : "dashboards");
-    const res = await this.postJsonRpc(effectiveTarget, {
-      jsonrpc: "2.0",
-      id: this.reqId++,
-      method: "tools/call",
-      params: {
-        name: "tools_list",
-        arguments: {},
-      },
-    });
-
-    const parsed = this.readDiscoveryResult(res.data, "tools_list");
-    if (!Array.isArray(parsed.tools)) throw new Error("Upstream FuseBase [tools_list] returned no tools array.");
-    return parsed.tools;
+  /** Health and diagnostics use fresh identity queries, independent of the defaults cache. */
+  async whoami(target?: Gateway): Promise<GatewayWhoami> {
+    const result = await this.readObject("whoami", {}, target);
+    const parsed = identityPayload.safeParse(gatePayload(result));
+    if (!parsed.success) throw new Error("Upstream FuseBase [whoami] returned an invalid identity.");
+    const identity = parsed.data;
+    if (!identity.auth && !identity.org && !identity.defaults) {
+      throw new Error("Upstream FuseBase [whoami] returned no identity.");
+    }
+    return identity;
   }
 
-  /** Describe a specific operation schema */
-  async toolsDescribe(name: string, target?: "gate" | "dashboards", schemaMode?: UpstreamSchemaMode): Promise<Record<string, any>> {
-    const effectiveTarget = target || (this.hasGate ? "gate" : "dashboards");
-    const res = await this.postJsonRpc(effectiveTarget, {
-      jsonrpc: "2.0",
-      id: this.reqId++,
-      method: "tools/call",
-      params: {
-        name: "tools_describe",
-        arguments: { name, ...(schemaMode ? { schemaMode } : {}) },
-      },
-    });
-
-    return this.readDiscoveryResult(res.data, "tools_describe");
+  async toolsList(target?: Gateway): Promise<UpstreamToolSummary[]> {
+    const { tools } = await this.readObject("tools_list", {}, target);
+    if (!Array.isArray(tools) || tools.some(tool => !isRecord(tool) || typeof tool.name !== "string" || !tool.name)) {
+      throw new Error("Upstream FuseBase [tools_list] returned no valid tools array.");
+    }
+    return tools;
   }
 
-  /** Fetch the domain guidance referenced by an operation's requiredPrompts. */
-  async promptsSearch(groups: string[], target?: "gate" | "dashboards"): Promise<Record<string, any>> {
-    const res = await this.postJsonRpc(target || (this.hasGate ? "gate" : "dashboards"), {
-      jsonrpc: "2.0", id: this.reqId++, method: "tools/call",
-      params: { name: "prompts_search", arguments: { groups } },
-    });
-    return this.readDiscoveryResult(res.data, "prompts_search");
+  async toolsDescribe(name: string, target?: Gateway, schemaMode?: UpstreamSchemaMode) {
+    return this.readObject("tools_describe", { name, ...(schemaMode ? { schemaMode } : {}) }, target);
   }
 
-  /** Discovery errors must not masquerade as an empty operation catalog. */
-  private readDiscoveryResult(data: Record<string, any>, operation: string): Record<string, any> {
-    if (data.error) throw new Error(`Upstream FuseBase [${operation}] error: ${describeUpstreamError(data.error)}`);
-    let parsed = data.result?.structuredContent;
-    if (!parsed) {
-      const text = data.result?.content?.find((block: { type?: string }) => block.type === "text")?.text;
-      try { parsed = JSON.parse(text); } catch {
-        throw new Error(`Upstream FuseBase [${operation}] returned invalid JSON: ${redactUpstreamDetail(String(text ?? "empty response"))}`);
-      }
-    }
-    if (data.result?.isError || parsed?.ok === false) {
-      throw new Error(`Upstream FuseBase [${operation}] error: ${describeUpstreamError(parsed?.error ?? parsed)}`);
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error(`Upstream FuseBase [${operation}] returned an invalid object.`);
-    }
-    return parsed;
+  async promptsSearch(groups: string[], target?: Gateway) {
+    return this.readObject("prompts_search", { groups }, target);
   }
 
   /**
@@ -443,10 +212,10 @@ export class FusebaseGateBridge {
     opId: string,
     args: Record<string, unknown> = {},
     target?: "gate" | "dashboards",
-    options: { applyDefaults?: boolean } = {},
-  ): Promise<any> {
+    options: { applyDefaults?: boolean; acceptJsonValue?: boolean } = {},
+  ): Promise<unknown> {
     const effectiveTarget = target || (this.hasGate ? "gate" : "dashboards");
-    const identity = options.applyDefaults === false ? undefined : await this.getIdentity();
+    const identity = options.applyDefaults === false ? undefined : await this.getIdentity(effectiveTarget);
 
     const mergedArgs: Record<string, unknown> = { ...args };
 
@@ -455,14 +224,14 @@ export class FusebaseGateBridge {
       if (
         opId === "getAllDatabases" ||
         opId === "getDashboards" ||
-        opId === "listTokens" ||
-        opId === "listOrgUsers"
+        opId === "listTokens"
       ) {
         if (!mergedArgs.scope_type) mergedArgs.scope_type = "org";
         if (!mergedArgs.scope_id) mergedArgs.scope_id = identity.orgId;
       } else if (
         opId === "listPermissionCatalog" ||
         opId === "createToken" ||
+        opId === "updateToken" ||
         opId === "getToken" ||
         opId === "revokeToken"
       ) {
@@ -488,41 +257,7 @@ export class FusebaseGateBridge {
       }
     }
 
-    const res = await this.postJsonRpc(effectiveTarget, {
-      jsonrpc: "2.0",
-      id: this.reqId++,
-      method: "tools/call",
-      params: {
-        name: "tool_call",
-        arguments: {
-          opId,
-          args: mergedArgs,
-        },
-      },
-    });
-
-    const isError = res.data.result?.isError || Boolean(res.data.error);
-    const contentText = res.data.result?.content?.[0]?.text;
-
-    if (isError) {
-      const errMsg = contentText || res.data.error?.message || JSON.stringify(res.data);
-      throw new Error(`Upstream FuseBase [${opId}] error: ${redactUpstreamDetail(String(errMsg))}`);
-    }
-
-    if (contentText) {
-      try {
-        const parsed = JSON.parse(contentText);
-        if (parsed && typeof parsed === "object" && parsed.ok === false && parsed.error) {
-          throw new Error(`Upstream FuseBase [${opId}] failed: ${redactUpstreamDetail(String(parsed.error.message || JSON.stringify(parsed.error)))}`);
-        }
-        return parsed;
-      } catch (err: any) {
-        if (err.message.startsWith("Upstream FuseBase")) throw err;
-        return contentText;
-      }
-    }
-
-    return res.data.result || res.data;
+    return this.rpc(effectiveTarget).call("tool_call", { opId, args: mergedArgs }, opId, options.acceptJsonValue);
   }
 }
 
@@ -544,9 +279,14 @@ export interface GateWorkspace {
 /** Gate `WorkspaceNoteSummaryContract` (notes and folders), optionally with content. */
 export interface GateNoteSummary {
   globalId: string;
+  contentVersion?: "v2" | "markdown_v3";
   title?: string | null;
   parentId?: string | null;
   md?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  authorUserId?: number;
+  lastEditorUserId?: number | null;
 }
 
 /** Gate's default folder id; used where Gate omits a parent. */
@@ -557,7 +297,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** The payload of a Gate tool_call result (`{ ok, data }` envelope, or the bare payload). */
-function gatePayload(res: unknown): Record<string, unknown> {
+export function gatePayload(res: unknown): Record<string, unknown> {
   if (isRecord(res) && isRecord(res.data)) return res.data;
   return isRecord(res) ? res : {};
 }
@@ -566,7 +306,7 @@ function gatePayload(res: unknown): Record<string, unknown> {
 export function gateList(res: unknown, key: string, opId: string): unknown[] {
   const list = gatePayload(res)[key];
   if (!Array.isArray(list)) {
-    throw new Error(`Gate ${opId} returned no ${key} array: ${JSON.stringify(res)?.slice(0, 200)}`);
+    throw new Error(`Gate ${opId} returned no ${key} array.`);
   }
   return list;
 }
@@ -582,7 +322,7 @@ function str(v: unknown): string | undefined {
 }
 
 export function toGateWorkspace(v: unknown): GateWorkspace | undefined {
-  if (!isRecord(v) || !str(v.id)) return undefined;
+  if (!isRecord(v) || !str(v.id)?.trim() || (v.orgId != null && !str(v.orgId)?.trim())) return undefined;
   return {
     id: String(v.id),
     orgId: str(v.orgId),
@@ -594,12 +334,17 @@ export function toGateWorkspace(v: unknown): GateWorkspace | undefined {
 }
 
 export function toGateNote(v: unknown): GateNoteSummary | undefined {
-  if (!isRecord(v) || !str(v.globalId)) return undefined;
+  if (!isRecord(v) || !str(v.globalId)?.trim()) return undefined;
   return {
     globalId: String(v.globalId),
+    ...(v.contentVersion === "markdown_v3" || v.contentVersion === "v2" ? { contentVersion: v.contentVersion } : {}),
     title: str(v.title) ?? null,
     parentId: str(v.parentId) ?? null,
     md: typeof v.md === "string" ? v.md : undefined,
+    createdAt: typeof v.createdAt === "number" ? v.createdAt : undefined,
+    updatedAt: typeof v.updatedAt === "number" ? v.updatedAt : undefined,
+    authorUserId: typeof v.authorUserId === "number" ? v.authorUserId : undefined,
+    lastEditorUserId: typeof v.lastEditorUserId === "number" ? v.lastEditorUserId : undefined,
   };
 }
 
@@ -619,11 +364,12 @@ export function gateNoteToFusebase(
 ): FusebaseNote {
   return {
     globalId: note.globalId,
+    ...(note.contentVersion && { contentVersion: note.contentVersion }),
     parentId: note.parentId || GATE_DEFAULT_FOLDER,
-    createdAt: 0,
-    dateAdded: 0,
-    dateUpdated: 0,
-    updatedAt: 0,
+    createdAt: note.createdAt ?? 0,
+    dateAdded: note.createdAt ?? 0,
+    dateUpdated: note.updatedAt ?? 0,
+    updatedAt: note.updatedAt ?? 0,
     type,
     role: "",
     title: note.title || "",
@@ -631,7 +377,7 @@ export function gateNoteToFusebase(
     shared: false,
     isSharedForPortal: false,
     favorite: false,
-    lastChangeBy: 0,
+    lastChangeBy: note.lastEditorUserId ?? 0,
     cntNotes: 0,
     size: 0,
     editnote: false,
@@ -640,7 +386,7 @@ export function gateNoteToFusebase(
     workspaceId,
     isImported: false,
     isFullwidth: false,
-    userId: 0,
+    userId: note.authorUserId ?? 0,
     isReady: true,
     outliner: false,
     emoji: "",
@@ -661,8 +407,8 @@ export function gateFoldersToFusebase(folders: GateNoteSummary[]): FusebaseFolde
     hasChildren: parents.has(f.globalId),
     name: f.title || "",
     icon: "",
-    createdAt: 0,
-    updatedAt: 0,
+    createdAt: f.createdAt ?? 0,
+    updatedAt: f.updatedAt ?? 0,
     isShared: false,
     children: [],
     index,

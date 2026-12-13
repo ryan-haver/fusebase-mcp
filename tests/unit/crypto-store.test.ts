@@ -14,6 +14,7 @@ import {
   decryptData,
   encryptData,
   getEncryptionKey,
+  listConfiguredProfiles,
   loadCredentialStore,
   loadEncryptedCookie,
   loadEncryptedToken,
@@ -53,6 +54,31 @@ afterEach(() => {
   if (saved.secret === undefined) delete process.env.FUSEBASE_SECRET_KEY;
   else process.env.FUSEBASE_SECRET_KEY = saved.secret;
   resetKeyCache();
+});
+
+describe("stored profile summaries", () => {
+  it("includes token-only profiles without opening their stores", () => {
+    fs.writeFileSync(path.join(dir, "token.enc"), "unopened-fixture");
+    fs.writeFileSync(path.join(dir, "token_demo.enc"), "unopened-fixture");
+    fs.writeFileSync(path.join(dir, "token_bad.name.enc"), "");
+    fs.writeFileSync(path.join(dir, "token_default.enc"), "");
+    fs.mkdirSync(path.join(dir, "cookie_fake.enc"));
+    expect(listConfiguredProfiles()).toEqual([
+      { profile: "default", filename: "token.enc", cookieStore: false, tokenStore: true },
+      { profile: "demo", filename: "token_demo.enc", cookieStore: false, tokenStore: true },
+    ]);
+    expect(fs.existsSync(path.join(dir, ".key"))).toBe(false);
+  });
+
+  it("deduplicates hybrid profiles and keeps web session metadata", () => {
+    saveEncryptedToken({ dashboardsToken: "synthetic-test-token" }, "team");
+    saveEncryptedCookie("synthetic-test-cookie", { host: "team.invalid", cookieCount: 3, cookies: [] }, "team");
+    const summaries = listConfiguredProfiles();
+    expect(summaries).toMatchObject([{
+      profile: "team", filename: "cookie_team.enc", cookieStore: true, tokenStore: true, cookieCount: 3, ageHours: 0,
+    }]);
+    expect(JSON.stringify(summaries)).not.toContain("synthetic-test");
+  });
 });
 
 describe("v2 key (SEC-10)", () => {

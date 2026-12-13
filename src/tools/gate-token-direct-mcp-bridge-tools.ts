@@ -1,11 +1,148 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResult, jsonResponse, namedResult } from "./helpers.js";
+import { attachGateFile } from "../gate-attachments.js";
+import { contentVersionField } from "./page-content.js";
+import { downloadWorkspaceFile } from "../attachments.js";
+import { fileContent } from "./file-content.js";
+import { gatePayload } from "../gate-bridge.js";
+import { listGateFiles, transferNote, trashItems } from "../gate-notes.js";
 
-export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, getClient: ClientProvider): void {
   // === Gate Token & Direct MCP Bridge Tools ===
+
+  const id = z.string().trim().min(1).max(128);
+  registerAnnotatedTool(server,
+    "copy_page",
+    "Copy a classic or Markdown page through Gate. Omit the destination to duplicate in place. Choose a folder in this workspace or another workspace's Unsorted folder. Returns the new pageId.",
+    {
+      workspaceId: id.describe("Current workspace ID"),
+      pageId: id.describe("Source page ID"),
+      folderId: id.optional().describe("A folder in this workspace, or default for Unsorted"),
+      targetWorkspaceId: id.optional().describe("Different workspace in the same organization"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ workspaceId, pageId, profile, ...destination }) => {
+      const client = await getClient(profile);
+      const bridge = client.gateBridge?.hasGate ? client.gateBridge : undefined;
+      const { pageId: newId, destinationWorkspaceId, destinationFolderId } =
+        await transferNote(bridge, client.organizationId, "copy", workspaceId, pageId, destination);
+      return jsonResult({ sourcePageId: pageId, pageId: newId, destinationWorkspaceId, destinationFolderId });
+    },
+  );
+
+  registerAnnotatedTool(server,
+    "trash_workspace_items",
+    "[DESTRUCTIVE] Move up to 100 pages or folders to recoverable Trash via Gate. Verify the workspace and all IDs first. Already trashed items remain there. Check each item after a failed batch.",
+    {
+      workspaceId: id.describe("Workspace containing the selected items"),
+      itemIds: z.array(id).min(1).max(100).describe("Unique page or folder IDs to move to Trash"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ workspaceId, itemIds, profile }) => {
+      const client = await getClient(profile);
+      return jsonResult(await trashItems(client.gateBridge?.hasGate ? client.gateBridge : undefined, client.organizationId, workspaceId, itemIds));
+    },
+  );
+
+  registerAnnotatedTool(server,
+    "list_folder_files",
+    "List files placed alongside pages in one workspace folder via Gate. Excludes Trash, portal shares and attachments inside notes. Use list_files for web storage or get_page_attachments for one note.",
+    {
+      workspaceId: z.string().trim().min(1).describe("Workspace ID"),
+      folderId: z.string().trim().min(1).default("default").describe("Folder ID from list_folders, default for the root"),
+      offset: z.number().int().nonnegative().default(0).describe("Offset from the previous nextOffset"),
+      limit: z.number().int().min(1).max(100).default(25).describe("Maximum results per page (1–100)"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ workspaceId, folderId, offset, limit, profile }) => {
+      const bridge = (await getClient(profile)).gateBridge;
+      if (!bridge?.hasGate) throw new Error("Listing folder files requires FUSEBASE_GATE_TOKEN.");
+      return jsonResult(await listGateFiles(bridge, workspaceId, folderId, offset, limit));
+    },
+  );
+
+  registerAnnotatedTool(server,
+    "download_folder_file",
+    "Read a workspace file from list_folder_files with Gate. Returns an inline image or base64 up to 10 MiB and a SHA-256 checksum. Use download_attachment for a file embedded in a page.",
+    {
+      workspaceId: id.describe("Workspace ID from list_workspaces"),
+      fileId: id.describe("File ID from list_folder_files"),
+      expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional().describe("Optional SHA-256 checksum to verify before returning the file"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ workspaceId, fileId, expectedSha256, profile }) => {
+      const client = await getClient(profile);
+      if (!client.gateBridge?.hasGate) throw new Error("Downloading folder files requires FUSEBASE_GATE_TOKEN.");
+      const { fileName, result } = await downloadWorkspaceFile(client.gateBridge, client.organizationId, workspaceId, fileId, expectedSha256);
+      return fileContent(fileName, result);
+    },
+  );
+
+  registerAnnotatedTool(server,
+    "attach_gate_file",
+    "Append a file or image to a page with Gate. Prefer an existing storedFileUUID. A new upload creates a PUBLIC file even if the page is private. Never upload confidential files. Check the page before retrying.",
+    {
+      workspaceId: id.describe("Workspace ID from list_workspaces"),
+      pageId: id.describe("Existing page ID in that workspace"),
+      contentVersion: contentVersionField,
+      storedFileUUID: id.optional().describe("Stored file identifier from completeMultipartFileUpload. Omit when uploading new bytes."),
+      upload: z.strictObject({
+        filename: z.string().min(1).max(255),
+        content: z.string().min(1).describe("Standard base64, up to 32 MiB decoded. Omit any data URL prefix."),
+        mime: z.string().trim().max(255).regex(/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/).default("application/octet-stream"),
+        confirmPublic: z.literal(true).describe("Explicit consent for public file hosting is required"),
+      }).optional().describe("New public upload only. Provide filename, base64 content, optional MIME type and confirmPublic=true."),
+      alt: z.string().optional().describe("Image alt text or link label for a markdown_v3 page"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ profile, ...input }) => {
+      const client = await getClient(profile);
+      if (!client.gateBridge?.hasGate) throw new Error("A Gate token is required. For web sessions use upload_file.");
+      const result = await attachGateFile(client.gateBridge, client.organizationId, input);
+      return result.success ? jsonResult(result) : { ...jsonResult(result), isError: true };
+    },
+  );
+
+  registerAnnotatedTool(server,
+    "set_page_favorite",
+    "Add or remove a page from the signed-in user's favorites using Gate.",
+    {
+      workspaceId: id.describe("Workspace ID"),
+      pageId: id.describe("Page ID from list_pages or search_pages"),
+      favorite: z.boolean().describe("True to add the page to favorites, false to remove it"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ workspaceId, pageId, favorite, profile }) => {
+      const client = await getClient(profile);
+      if (!client.gateBridge?.hasGate) throw new Error("Changing favorites requires FUSEBASE_GATE_TOKEN.");
+      const op = favorite ? "addWorkspaceNoteFavorite" : "removeWorkspaceNoteFavorite";
+      const args = { orgId: client.organizationId, workspaceId, noteId: pageId };
+      const res = await client.gateBridge.toolCall(op, args, "gate", { applyDefaults: false });
+      if (gatePayload(res).success !== true) throw new Error("Gate did not confirm the favorite change.");
+      return jsonResult({ workspaceId, pageId, favorite });
+    },
+  );
+
+  registerAnnotatedTool(server,
+    "create_workspace_tag",
+    "Create a workspace tag or reuse an existing tag with the same name. Use update_page_tags with mode=add to apply a tag to a page.",
+    {
+      workspaceId: id.describe("Workspace ID"),
+      tag: z.string().trim().min(1).max(128).describe("Tag name, 1 to 128 characters"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ workspaceId, tag, profile }) => {
+      const client = await getClient(profile);
+      if (!client.gateBridge?.hasGate) throw new Error("Creating workspace tags requires FUSEBASE_GATE_TOKEN.");
+      const args = { orgId: client.organizationId, workspaceId, body: { tag } };
+      const res = await client.gateBridge.toolCall("createWorkspaceTag", args, "gate", { applyDefaults: false });
+      if (gatePayload(res).success !== true) throw new Error("Gate did not confirm the tag.");
+      return jsonResult({ workspaceId, tag, success: true });
+    },
+  );
 
   registerAnnotatedTool(server,
     "fusebase_token_list",
@@ -13,12 +150,12 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
     {
       tokenSource: z.enum(["manual", "app"]).optional().describe("Filter by provisioning source ('manual' for user-created, 'app' for app-provisioned)"),
       includeExpired: z.boolean().optional().describe("When true, returns expired tokens (hidden by default)"),
-      page: z.number().min(1).optional().describe("Pagination page number (default 1)"),
-      limit: z.number().min(1).max(100).optional().describe("Page size limit (default 20, max 100)"),
+      page: z.number().int().min(1).optional().describe("Pagination page number (default 1)"),
+      limit: z.number().int().min(1).max(100).optional().describe("Page size limit (default 20, max 100)"),
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ tokenSource, includeExpired, page, limit, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.listTokens({
           token_source: tokenSource,
@@ -26,9 +163,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
           page,
           limit,
         });
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
+        return namedResult(result, "tokens");
       } catch (error) {
         return errorResult(error);
       }
@@ -49,7 +184,7 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ name, scopes, permissions, expiresAt, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.createToken({
           name,
@@ -57,9 +192,9 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
           permissions,
           expires_at: expiresAt || null,
         });
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
+        // Do not duplicate a one-time credential in structured output.
+        return { structuredContent: { delivery: "text", permissionCount: permissions.length, scopeCount: scopes.length },
+          content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }] };
       } catch (error) {
         return errorResult(error);
       }
@@ -74,12 +209,10 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ tokenId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.getToken(tokenId);
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
+        return namedResult(result, "token");
       } catch (error) {
         return errorResult(error);
       }
@@ -94,12 +227,10 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ tokenId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.revokeToken(tokenId);
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
+        return namedResult(result, "revocation");
       } catch (error) {
         return errorResult(error);
       }
@@ -113,12 +244,10 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.listPermissionCatalog();
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
+        return namedResult(result, "catalog");
       } catch (error) {
         return errorResult(error);
       }
@@ -129,15 +258,17 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
     "fusebase_gate_whoami",
     "Query the authenticated token identity, tenant organization ID, custom domain, default workspace, and granted scopes/permissions from FuseBase Gate or Dashboards MCP.",
     {
-      target: z.enum(["gate", "dashboards"]).optional().describe("Upstream target gateway (defaults to 'gate')"),
+      target: z.enum(["gate", "dashboards"]).optional().describe("Gateway to check. Defaults to Gate if configured, otherwise Dashboards."),
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ target, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.gateWhoami(target);
+        const selected = target ?? (client.gateBridge?.hasGate ? "gate" : "dashboards");
         return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text" as const, text: JSON.stringify(result) }],
+          structuredContent: { ...result, target: selected, protocolVersion: client.gateBridge?.protocolVersion(selected) },
         };
       } catch (error) {
         return errorResult(error);
@@ -149,10 +280,10 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
     "fusebase_discover_operations",
     "Discover current Gate or Dashboards API operations without registering their schemas as local tools. Omit opId to list/search compact summaries; provide opId for its schema. Pass promptGroups from requiredPrompts to load domain guidance before fusebase_direct_tool_call.",
     {
-      opId: z.string().optional().describe("Operation name to describe; omit to list/search operations"),
+      opId: z.string().trim().min(1).max(256).optional().describe("Operation name to describe; omit to list/search operations"),
       schemaMode: z.enum(["input", "output", "both", "summary", "full"]).default("input").describe("Schema detail for opId; input is compact, both includes output, full can be large"),
       promptGroups: z.array(z.string().min(1)).min(1).max(20).optional().describe("Fetch domain guidance for these requiredPrompts groups, e.g. ['authz','notes']; may accompany opId"),
-      query: z.string().optional().describe("Case-insensitive substring filter over operation names and descriptions"),
+      query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive words in operation names and descriptions"),
       limit: z.number().int().min(1).max(200).default(30).describe("Maximum operation summaries returned per page"),
       offset: z.number().int().min(0).default(0).describe("Offset into filtered operation summaries"),
       target: z.enum(["gate", "dashboards"]).optional().describe("Upstream gateway; defaults to Gate if configured, otherwise Dashboards"),
@@ -160,20 +291,34 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
     },
     async ({ opId, schemaMode, promptGroups, query, limit, offset, target, profile }) => {
       try {
-        const bridge = getClient(profile).gateBridge;
+        if (query && (opId || promptGroups)) throw new Error("Use query for operation search or supply opId and promptGroups for details.");
+        const bridge = (await getClient(profile)).gateBridge;
         if (!bridge) throw new Error("Operation discovery requires a Gate or Dashboards MCP token.");
         let result: unknown;
         if (opId) result = await bridge.toolsDescribe(opId, target, schemaMode);
         else if (promptGroups) result = undefined;
         else {
-          const terms = (query ?? "").toLowerCase();
-          const all = (await bridge.toolsList(target)).filter((tool) => `${tool.name} ${tool.description ?? ""}`.toLowerCase().includes(terms));
+          const terms = (query ?? "").toLowerCase().split(/\s+/);
+          const all = (await bridge.toolsList(target)).filter(tool => {
+            const text = `${tool.name} ${tool.title ?? ""} ${tool.description ?? ""}`.toLowerCase();
+            return terms.every(term => text.includes(term));
+          });
           const page = all.slice(offset, offset + limit);
           result = { total: all.length, offset, nextOffset: offset + limit < all.length ? offset + limit : null,
-            operations: page.map(({ name, title, description, schemaVersion, dangerous }) => ({ name, title, description, schemaVersion, dangerous })) };
+            operations: page.map(({ name, title, description, schemaVersion, dangerous }) => ({
+              name, title, description: description && description.length > 320 ? description.slice(0, 319) + "…" : description,
+              schemaVersion, dangerous,
+            })) };
         }
         if (promptGroups) result = { operation: result, guidance: await bridge.promptsSearch(promptGroups, target) };
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        const response = jsonResponse(result);
+        return {
+          ...response,
+          structuredContent: {
+            ...response.structuredContent, target: target ?? (bridge.hasGate ? "gate" : "dashboards"),
+            mode: opId ? "operation" : promptGroups ? "guidance" : "list",
+          },
+        };
       } catch (error) { return errorResult(error); }
     },
   );
@@ -185,18 +330,20 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
       opId: z.string().describe("Operation identifier (e.g. 'listIsolatedStores', 'listTokens', 'sendOrgEmail', 'listPortals')"),
       args: z.record(z.string(), z.unknown()).optional().describe("Operation argument payload object"),
       applyDefaults: z.boolean().optional().describe("Inject legacy org/workspace defaults (default true); false preserves the exact discovered argument contract"),
-      target: z.enum(["gate", "dashboards"]).optional().describe("Upstream target gateway ('gate' or 'dashboards', default 'gate')"),
+      target: z.enum(["gate", "dashboards"]).optional().describe("Gateway to call. Defaults to Gate if configured, otherwise Dashboards."),
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ opId, args, applyDefaults, target, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         if (!client.gateBridge) {
-          throw new Error("Direct tool call requires Gate MCP bridge. Configure FUSEBASE_GATE_TOKEN or FUSEBASE_TOKEN.");
+          throw new Error("Direct operations require a Gate or Dashboards token.");
         }
-        const result = await client.gateBridge.toolCall(opId, args || {}, target, { applyDefaults });
+        const result = await client.gateBridge.toolCall(opId, args || {}, target, { applyDefaults, acceptJsonValue: true });
+        // Arbitrary API responses can contain reserved fields. Give every response a predictable envelope.
         return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }],
+          structuredContent: { result: result ?? null },
         };
       } catch (error) {
         return errorResult(error);

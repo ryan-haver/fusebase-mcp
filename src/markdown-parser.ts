@@ -45,20 +45,8 @@ import type {
   TableCellType,
 } from "./content-schema.js";
 
-/**
- * Only allow link schemes that can't run script when the link is clicked in FuseBase:
- * http(s), mailto, tel, and relative / fragment links. Anything else (javascript:,
- * vbscript:, data:, file:, ...) keeps its text but loses the link.
- */
-export function safeLinkUrl(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  // Browsers ignore control characters and whitespace inside a scheme ("java\tscript:").
-  // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-  const compact = url.replace(/[\u0000-\u0020]/g, "");
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(compact)?.[1]?.toLowerCase();
-  if (scheme === undefined) return url; // relative, fragment or query link
-  return ["http", "https", "mailto", "tel"].includes(scheme) ? url : undefined;
-}
+import { safeLinkUrl } from "./content-html.js";
+export { safeLinkUrl } from "./content-html.js";
 
 /* ------------------------------------------------------------------ */
 /*  Parsing                                                            */
@@ -156,6 +144,8 @@ interface Ctx {
   defs: Map<string, string>;
   /** The definitions as markdown, prepended to inline runs that may use them. */
   defsSource: string;
+  /** HTML exports should preserve literal table values such as currency and date strings. */
+  preserveTableText?: boolean;
 }
 
 function collectDefinitions(root: M.Root): { defs: Map<string, string>; defsSource: string } {
@@ -184,11 +174,15 @@ function chunkInline(raw: string): { text: string; spaceBefore: boolean }[] {
   let spaceBefore = false;
   while (raw.length - start > INLINE_CHUNK_SIZE) {
     const limit = start + INLINE_CHUNK_SIZE;
-    let cut = raw.lastIndexOf(" ", limit);
-    if (cut <= start) cut = raw.lastIndexOf("\n", limit);
+    // Restrict backwards searches to this chunk, including for long strings without spaces.
+    const window = raw.slice(start, limit + 1);
+    let cut = start + window.lastIndexOf(" ");
+    if (cut <= start) cut = start + window.lastIndexOf("\n");
     if (cut <= start) {
-      pieces.push({ text: raw.slice(start, limit), spaceBefore });
-      start = limit;
+      // Keep UTF-16 pairs intact across the two parser invocations.
+      const end = /[\uD800-\uDBFF]/.test(raw[limit - 1]) ? limit - 1 : limit;
+      pieces.push({ text: raw.slice(start, end), spaceBefore });
+      start = end;
       spaceBefore = false;
       continue;
     }
@@ -206,15 +200,25 @@ function chunkInline(raw: string): { text: string; spaceBefore: boolean }[] {
  */
 function parsePhrasing(raw: string, ctx: Ctx): M.PhrasingContent[] {
   const pieces = raw.length > INLINE_CHUNK_THRESHOLD ? chunkInline(raw) : [{ text: raw, spaceBefore: false }];
+  // Repeated runs are common in generated documents. Reuse only immutable phrasing nodes
+  // within this one paragraph, which shares its definitions and autolink rules.
+  const recent = pieces.length > 1 ? new Map<string, M.Root>() : undefined;
   const out: M.PhrasingContent[] = [];
   for (const piece of pieces) {
     if (piece.spaceBefore) out.push({ type: "text", value: " " });
-    const withDefs = ctx.defsSource !== "" && piece.text.includes("[");
-    const autolinks = AUTOLINK_HINT.test(piece.text);
-    const tree = fromMarkdown(
-      withDefs ? ctx.defsSource + piece.text : piece.text,
-      INLINE_OPTIONS[(withDefs ? 2 : 0) + (autolinks ? 1 : 0)],
-    );
+    let tree = recent?.get(piece.text);
+    if (!tree) {
+      const withDefs = ctx.defsSource !== "" && piece.text.includes("[");
+      const autolinks = AUTOLINK_HINT.test(piece.text);
+      tree = fromMarkdown(
+        withDefs ? ctx.defsSource + piece.text : piece.text,
+        INLINE_OPTIONS[(withDefs ? 2 : 0) + (autolinks ? 1 : 0)],
+      );
+      if (recent) {
+        if (recent.size === 8) recent.clear();
+        recent.set(piece.text, tree);
+      }
+    }
     let first = true;
     for (const node of tree.children) {
       if (node.type !== "paragraph") continue;
@@ -317,6 +321,13 @@ function walkPhrasing(
   out: InlineItem[],
   splitImages: boolean,
 ): void {
+  // Formatting commonly wraps one text node. There are no nested delimiters to resolve
+  // for plain text, so avoid creating stacks and counters for every word of a long document.
+  if (nodes.length === 1 && nodes[0].type === "text" && !nodes[0].value.includes("==")) {
+    const value = nodes[0].value;
+    if (value) out.push(makeSegment(value.replace(/\n/g, " "), marks));
+    return;
+  }
   // 1. Pair HTML formatting tags (stack per tag name → linear, see CON-9b).
   const htmlDelta = new Map<number, { key: MarkKey; delta: 1 | -1 }>();
   const stacks = new Map<string, number[]>();
@@ -454,7 +465,7 @@ function walkPhrasing(
         const src = node.type === "image" ? node.url : ctx.defs.get(node.identifier) ?? "";
         const title = node.type === "image" ? node.title ?? "" : "";
         const alt = node.alt ?? "";
-        if (splitImages && src) {
+        if (splitImages && safeLinkUrl(src)) {
           out.push({ kind: "image", src, alt, title });
         } else {
           // IR segments cannot hold an image: keep it as a link to the image.
@@ -515,20 +526,30 @@ function mergeSegments(segs: InlineSegment[]): InlineSegment[] {
 
 /** Trim ASCII whitespace at the edges of a run (leaves `&nbsp;` and code alone). */
 function trimSegments(segs: InlineSegment[]): InlineSegment[] {
-  const out = segs.map((s) => ({ ...s }));
-  while (out.length && !out[0].code && out[0].text !== undefined) {
-    out[0].text = out[0].text.replace(/^[ \t\n]+/, "");
-    if (out[0].text) break;
-    out.shift();
+  let first = 0;
+  let end = segs.length;
+  while (first < end) {
+    const seg = segs[first];
+    if (seg.code || seg.text === undefined) break;
+    const text = seg.text.replace(/^[ \t\n]+/, "");
+    if (text) {
+      if (text !== seg.text) segs[first] = { ...seg, text };
+      break;
+    }
+    first++;
   }
-  while (out.length) {
-    const last = out[out.length - 1];
-    if (last.code || last.text === undefined) break;
-    last.text = last.text.replace(/[ \t\n]+$/, "");
-    if (last.text) break;
-    out.pop();
+  while (first < end) {
+    const seg = segs[end - 1];
+    if (seg.code || seg.text === undefined) break;
+    let length = seg.text.length;
+    while (length && /[ \t\n]/.test(seg.text[length - 1])) length--;
+    if (length) {
+      if (length !== seg.text.length) segs[end - 1] = { ...seg, text: seg.text.slice(0, length) };
+      break;
+    }
+    end--;
   }
-  return out;
+  return first || end < segs.length ? segs.slice(first, end) : segs;
 }
 
 /** Map already-parsed (inline phase) phrasing content to segments. */
@@ -652,7 +673,7 @@ function inlineContainer(
       const s = inlineOf(node.children, ctx);
       if (!s.length) continue;
       if (has) segs.push({ text: "\n" });
-      segs.push(...s);
+      for (const segment of s) segs.push(segment);
       has = true;
     } else {
       flushInline();
@@ -834,7 +855,7 @@ function convertTable(table: M.Table, ctx: Ctx): TableBlock {
   const bodyCells = body.map((row) => Array.from({ length: width }, (_, c) => parseCell(row.children[c])));
   const columns: TableColumn[] = headCells.map((cell, c) => ({
     text: plainText(segmentsOf(cell, ctx)),
-    type: inferColumnType(bodyCells.map((row) => row[c])),
+    type: ctx.preserveTableText ? "text" : inferColumnType(bodyCells.map((row) => row[c])),
   }));
 
   const rows: TableRow[] = bodyCells.map((row) => {
@@ -943,13 +964,13 @@ function convertDetails(
   const toggle: ToggleBlock = {
     type: "toggle",
     summary: parseInline(summaryText),
-    children: body.trim() ? markdownToSchema(dedent(body)) : [],
+    children: body.trim() ? markdownToSchema(dedent(body), { preserveTableText: ctx.preserveTableText }) : [],
     collapsed: !/\sopen\b/i.test(openTag),
   };
   const blocks: ContentBlock[] = [toggle];
   if (closeEnd >= 0) {
     const tail = ctx.src.slice(closeEnd, lastEnd);
-    if (tail.trim()) blocks.push(...markdownToSchema(dedent(tail)));
+    if (tail.trim()) blocks.push(...markdownToSchema(dedent(tail), { preserveTableText: ctx.preserveTableText }));
   }
   return { blocks, next: last + 1 };
 }
@@ -1039,9 +1060,9 @@ function convertFlow(nodes: M.RootContent[], ctx: Ctx): ContentBlock[] {
 /**
  * Parse a markdown string into an array of ContentBlock objects.
  */
-export function markdownToSchema(md: string): ContentBlock[] {
+export function markdownToSchema(md: string, options: { preserveTableText?: boolean } = {}): ContentBlock[] {
   const src = normalizeNewlines(md);
   const tree = fromMarkdown(src, BLOCK_OPTIONS);
-  const ctx: Ctx = { src, ...collectDefinitions(tree) };
+  const ctx: Ctx = { src, ...collectDefinitions(tree), ...options };
   return convertFlow(tree.children, ctx);
 }

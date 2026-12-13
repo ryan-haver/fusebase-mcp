@@ -1,0 +1,92 @@
+{
+  "manifest_version": "0.3",
+  "name": "fusebase-mcp",
+  "display_name": "FuseBase",
+  "version": "3.0.0-beta.2",
+  "description": "Find and summarize workspace pages, inspect tables and read rows. Add a Gate token for pages or a Dashboards token for tables.",
+  "long_description": "This community extension starts read-only. Set one token or two for the same organization. Use check_session_health to verify access. You can opt into selected page and table edits. The full server is available separately.",
+  "author": {
+    "name": "Ryan Haver",
+    "url": "https://github.com/ryan-haver"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/ryan-haver/fusebase-mcp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ryan-haver/fusebase-mcp"
+  },
+  "keywords": [
+    "fusebase",
+    "mcp",
+    "search",
+    "documents",
+    "databases",
+    "collaboration"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/dist/index.js",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "FUSEBASE_NO_DOTENV": "1",
+        "FUSEBASE_DATA_DIR": "${HOME}/.fusebase-mcp/desktop",
+        "FUSEBASE_LOCK_PROFILE": "true",
+        "FUSEBASE_READ_ONLY": "${user_config.read_only}",
+        "FUSEBASE_TOOL_ALLOWLIST": "check_session_health,check_version,search_tools,list_workspaces,list_folders,list_pages,search_pages,get_page,get_page_content,list_folder_files,list_dashboards,list_databases,get_database_schema,get_database_rows,list_database_row_ids,list_database_relations,get_tags,get_members,list_portals,get_portal_pages,create_folder,create_page,append_page_content,update_page,create_workspace_tag,update_page_tags,set_page_favorite,add_database_row,update_database_cell",
+        "FUSEBASE_PROFILE": "default",
+        "FUSEBASE_GATE_TOKEN": "${user_config.gate}",
+        "FUSEBASE_DASHBOARDS_TOKEN": "${user_config.dashboards}",
+        "FUSEBASE_TOKEN": "",
+        "GATE_MCP_TOKEN": "",
+        "DASHBOARDS_MCP_TOKEN": "",
+        "FUSEBASE_COOKIE": "",
+        "FUSEBASE_OP_ENVIRONMENT_ID": "",
+        "FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN": "",
+        "GATE_MCP_URL": "https://gate-mcp.thefusebase.com/mcp",
+        "DASHBOARDS_MCP_URL": "https://dashboards-mcp.thefusebase.com/mcp"
+      }
+    }
+  },
+  "tools_generated": true,
+  "compatibility": {
+    "runtimes": {
+      "node": ">=22.19.0"
+    },
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ]
+  },
+  "user_config": {
+    "gate": {
+      "type": "string",
+      "title": "Gate token",
+      "description": "Use a scoped Gate token for workspaces, pages, tags, member and portal listings.",
+      "sensitive": true,
+      "default": "",
+      "required": false
+    },
+    "dashboards": {
+      "type": "string",
+      "title": "Dashboards token",
+      "description": "Use a Dashboards token for tables, views and rows in the same organization.",
+      "sensitive": true,
+      "default": "",
+      "required": false
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only access",
+      "description": "Keep enabled for reporting. Turn off only to allow creating folders and pages, appending text, moving and tagging pages, adding rows and editing cells.",
+      "default": true
+    }
+  },
+  "icon": "assets/icon.png"
+}

@@ -1,10 +1,8 @@
 # Using FuseBase MCP with 1Password
 
-This is how to run the server with every secret in 1Password and none on disk. It follows
-1Password's guidance for agents and MCP servers: `.env` holds only `op://` references, and
-`op run` resolves them in memory when the server starts.
-
-What the server needs:
+Keep secret values out of your checkout and client configuration. Put only references in
+`.env`. The 1Password CLI can resolve those references in the server process with `op run`.
+Use the variables your connection needs.
 
 | Variable | What it is |
 | --- | --- |
@@ -12,7 +10,7 @@ What the server needs:
 | `FUSEBASE_DASHBOARDS_TOKEN` | Dashboards MCP token |
 | `FUSEBASE_SECRET_KEY` | Key that encrypts the saved cookies and credentials in `data/*.enc` (64 hex characters, or base64 of 32 bytes) |
 
-Anything else in `.env` (`FUSEBASE_HOST`, `FUSEBASE_ORG_ID`, IDs, account names) is not secret.
+Treat the entire file as private. It may include web cookies, service account tokens, HTTP bearer credentials and private tenant details.
 
 > **Keep your own configuration private.** Your `.env` and your MCP client configs name your
 > vaults, items, Environment and account. `.env` is gitignored; don't commit it, and don't put
@@ -28,8 +26,7 @@ names are up to you.
 - **Running the agent yourself?** Use your own 1Password account with `op run`. You approve
   once when the process starts, and no token is stored anywhere.
 - **Running unattended (CI, Docker, always-on agents)?** Create a service account with
-  **read-only** access to that one vault or Environment. Service account access can't be
-  changed later, so create a new one if the needs change.
+  **read-only** access to just the vault or Environment it needs.
 - **Store a service account token outside the vault it unlocks**, for example in your private
   vault, and never in the repo, `.env`, MCP client configs or shell profiles. For unattended
   runs, supply it through the platform's secret store.
@@ -53,8 +50,7 @@ Copy an item's exact reference from the 1Password app (item → field → **Copy
 Reference**).
 
 **B. A 1Password Environment.** Put the three variables in an Environment, and give a service
-account read access to it. The stable `op` CLI can't read Environments yet (it needs the beta,
-2.33.0-beta.02 or later), so the server reads the Environment itself with the 1Password SDK:
+account read access to it. The server reads the Environment directly with the 1Password SDK.
 
 ```env
 FUSEBASE_OP_ENVIRONMENT_ID=<environment id>
@@ -63,8 +59,7 @@ FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN=op://<vault>/<service account token item>/cred
 
 - The Environment ID is under Developer → View Environments → your Environment → Manage
   environment → **Copy environment ID**.
-- A service account's vault and Environment access can't be changed after it's created.
-  Give it **read** access only.
+- Grant the service account only the read access it needs.
 - Save the service account token in 1Password when you create it, and reference it as above.
   `op run` resolves it at startup, and the server uses it to read the Environment.
 
@@ -137,7 +132,11 @@ only, never values). It also flags any plaintext secret left in `.env`.
 
 The server also resolves `op://` values in `.env` on its own at startup, using the CLI
 through the desktop app as `FUSEBASE_OP_ACCOUNT` (one approval per start). `op run` is the
-recommended form. This fallback is for clients that can't wrap the command.
+recommended form for clients that can wrap the command.
+
+A failed configured reference or unavailable 1Password Environment stops server startup.
+Only FuseBase and MCP settings are resolved. The offline `--doctor` checks for configured
+sources. It never retrieves secret values or confirms that your vault is accessible.
 
 ## Docker
 
@@ -151,23 +150,17 @@ op run --account <your-account>.1password.com --env-file=.env -- docker compose 
 
 - Using a 1Password Environment, the container receives only `FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN`
   and `FUSEBASE_OP_ENVIRONMENT_ID`, and loads the tokens and key itself with the 1Password SDK.
-  The log shows `Loaded 3 variable(s) from 1Password Environment: …`, names only.
+  The startup message reports how many settings were loaded.
 - Mount `./data` (the compose file does) so the container can read the encrypted cookies and
   credentials. It needs the same `FUSEBASE_SECRET_KEY` that wrote them.
-- Don't run `docker compose up` without `op run`. Compose reads `.env` on its own and would
-  pass the `op://` text instead of the value. There's no `op` CLI in the image, so the server
-  logs that it couldn't read the variable and runs without it.
+- Resolve any `op://` references before starting the image. There is no `op` CLI in the
+  container. Unresolved references cause startup to fail.
 - Variables passed to a container are visible to anyone who can run `docker inspect` on this
   host. For a shared or production host, use your platform's secret store rather than plain
   environment variables.
 
-To run the live suites against a running server (for example this container) instead of a
-local one, set `FUSEBASE_MCP_URL` and `MCP_AUTH_TOKEN`:
-
-```bash
-op run --account <your-account>.1password.com --env-file=.env -- \
-  env FUSEBASE_MCP_URL=http://127.0.0.1:3000/mcp npx tsx scripts/test-all.ts --live-only
-```
+See the [test guide](TESTING.md#live-suites) for local sandbox and HTTP requirements.
+The standard HTTP policy excludes some tools needed by the complete live test suite.
 
 ## Unattended use (CI, servers)
 
@@ -181,9 +174,9 @@ committed file or an image.
 1. Put the tokens and the key in 1Password (vault items or an Environment). The key is the
    contents of `data/.key`, or your existing `FUSEBASE_SECRET_KEY`.
 2. Replace the values in `.env` with references (see above).
-3. Run `scripts/check-1password.ts` and the live tests under `op run`.
-4. Once they pass, delete the plaintext copies: the token lines in `.env`, `data/.key`, and
-   any `data/*.legacy-bak` files. Consider rotating tokens that were stored in plaintext.
+3. Check the configuration under `op run` and verify that encrypted profiles remain readable.
+4. Retain protected recovery copies until the owner verifies the migration and approves their
+   disposition. Rotate credentials that were exposed.
 
 If `FUSEBASE_SECRET_KEY` can't be loaded and `data/.key` is gone, the server stops with a
 clear error instead of creating a new key. A new key couldn't read the existing encrypted

@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse } from "./helpers.js";
 
-export function registerAutomationFoldersUserProfileTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerAutomationFoldersUserProfileTools(server: McpServer, getClient: ClientProvider): void {
   // === Automation Folders & User Profile ===
 
   registerAnnotatedTool(server,
@@ -14,14 +14,10 @@ export function registerAutomationFoldersUserProfileTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const folders = await client.listAutomationFolders();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(folders, null, 2) },
-          ],
-        };
+        return jsonResponse(folders, "folders");
       } catch (error) {
         return errorResult(error);
       }
@@ -40,14 +36,10 @@ export function registerAutomationFoldersUserProfileTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ displayName, color, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const folder = await client.createAutomationFolder(displayName, color);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(folder, null, 2) },
-          ],
-        };
+        return jsonResponse(folder, "folder");
       } catch (error) {
         return errorResult(error);
       }
@@ -62,10 +54,11 @@ export function registerAutomationFoldersUserProfileTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ folderId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         await client.deleteAutomationFolder(folderId);
         return {
+          structuredContent: { success: true, folderId },
           content: [
             {
               type: "text" as const,
@@ -86,14 +79,10 @@ export function registerAutomationFoldersUserProfileTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const user = await client.getAutomationUser();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(user, null, 2) },
-          ],
-        };
+        return jsonResponse(user, "user");
       } catch (error) {
         return errorResult(error);
       }

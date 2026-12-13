@@ -1,11 +1,13 @@
+import { defaultView } from "../dashboard-selection.js";
+import { transitionTask } from "../swarm-transition.js";
 import { publicErrorMessage } from "../error-redaction.js";
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse, namedResult } from "./helpers.js";
 
-export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, getClient: ClientProvider): void {
   // === Multi-Agent Swarm Orchestration ===
 
   registerAnnotatedTool(server,
@@ -18,7 +20,7 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ title, description, template, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       const isFlow = template === "flow";
       // COR-17: track every artifact so a failure part-way reports what exists.
       const created: {
@@ -40,7 +42,7 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
 
         const dashboard = db?.data?.dashboards?.[0];
         const dashboardId = dashboard?.global_id;
-        const viewId = dashboard?.views?.[0]?.global_id;
+        const viewId = defaultView(dashboard?.views)?.global_id;
         created.databaseId = db?.data?.global_id;
         created.dashboardId = dashboardId;
         created.viewId = viewId;
@@ -74,7 +76,7 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
 
         const palette = ["gray", "blue", "purple", "yellow", "orange", "pink", "red", "green"];
         const toLabels = (names: string[]) => names.map((name, i) => ({ name, color: palette[i % palette.length] }));
-        const keyOf = (res: any, what: string): string => {
+        const keyOf = (res: { column?: { key?: string } }, what: string): string => {
           const key = res?.column?.key;
           if (!key) throw new Error(`addDatabaseColumn returned no key for the ${what} column`);
           return key;
@@ -112,54 +114,40 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
         await client.setViewGrouping(dashboardId, viewId, created.statusColumnKey, "kanban");
         created.kanbanGroupedByStatus = true;
 
+        const receipt = {
+          success: true,
+          message: `Swarm Kanban Database "${title}" (${isFlow ? "FuseBase Flow 8-Phase" : "Standard"}) initialized with Status, Role and Audit Log columns and a kanban view grouped by Status.`,
+          databaseId: created.databaseId,
+          dashboardId,
+          viewId,
+          statusColumnKey: created.statusColumnKey,
+          roleColumnKey: created.roleColumnKey,
+          auditColumnKey: created.auditColumnKey,
+          template: isFlow ? "flow" : "standard",
+          availableRoles,
+          workflowStages,
+          instructions: isFlow
+            ? "FuseBase Flow 8-Phase Lifecycle: Product Owner manages Specify -> Clarify -> Plan -> Decisions -> Tasks -> Verify Gate. AI Developer executes task slices in isolated sessions, stopping at the verification gate, and deploys only upon approval."
+            : "Use 'add_database_row' to create tasks with role and acceptance criteria. Use 'fusebase_swarm_task_transition' to transition tasks across stages with audit comments.",
+          transitionArgs: { dashboardId, viewId, groupByColumnKey: created.statusColumnKey },
+        };
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(
-                {
-                  success: true,
-                  message: `Swarm Kanban Database "${title}" (${isFlow ? "FuseBase Flow 8-Phase" : "Standard"}) initialized with Status, Role and Audit Log columns and a kanban view grouped by Status.`,
-                  databaseId: created.databaseId,
-                  dashboardId,
-                  viewId,
-                  statusColumnKey: created.statusColumnKey,
-                  roleColumnKey: created.roleColumnKey,
-                  auditColumnKey: created.auditColumnKey,
-                  template: isFlow ? "flow" : "standard",
-                  availableRoles,
-                  workflowStages,
-                  instructions: isFlow
-                    ? "FuseBase Flow 8-Phase Lifecycle: Product Owner manages Specify -> Clarify -> Plan -> Decisions -> Tasks -> Verify Gate. AI Developer executes task slices in isolated sessions, stopping at the verification gate, and deploys only upon approval."
-                    : "Use 'add_database_row' to create tasks with role and acceptance criteria. Use 'fusebase_swarm_task_transition' to transition tasks across stages with audit comments.",
-                  transitionArgs: { dashboardId, viewId, groupByColumnKey: created.statusColumnKey },
-                },
-                null,
-                2,
-              ),
-            },
-          ],
+          structuredContent: receipt,
+          content: [{ type: "text" as const, text: JSON.stringify(receipt, null, 2) }],
         };
       } catch (error) {
         const msg = publicErrorMessage(error);
+        const receipt = {
+          success: false,
+          error: `Swarm init failed at step "${step}": ${msg}`,
+          created,
+          note: Object.keys(created).length > 0
+            ? "The artifacts listed under 'created' exist and were not rolled back."
+            : "Nothing was created.",
+        };
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(
-                {
-                  success: false,
-                  error: `Swarm init failed at step "${step}": ${msg}`,
-                  created,
-                  note: Object.keys(created).length > 0
-                    ? "The artifacts listed under 'created' exist and were not rolled back."
-                    : "Nothing was created.",
-                },
-                null,
-                2,
-              ),
-            },
-          ],
+          structuredContent: receipt,
+          content: [{ type: "text" as const, text: JSON.stringify(receipt, null, 2) }],
           isError: true,
         };
       }
@@ -168,80 +156,20 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
 
   registerAnnotatedTool(server,
     "fusebase_swarm_task_transition",
-    "Transition a swarm task across lifecycle stages (e.g. Backlog -> In Progress -> Review -> Done, or Flow 8-phase stages). With auditColumnKey the audit comment is appended to the task's Audit Log; with roleColumnKey and nextRole the task is handed over by setting its Role.",
+    "Move one task and optionally append an audit entry or assign a new role in the same row update. Use column keys from fusebase_swarm_init. Provide nextRole and roleColumnKey together.",
     {
-      dashboardId: z.string().describe("Dashboard/Table ID of the swarm board"),
-      viewId: z.string().describe("View ID of the swarm board"),
-      rowId: z.string().describe("Row UUID of the task card to transition"),
-      groupByColumnKey: z.string().describe("Column key of the status column (from get_database_schema)"),
-      newStatus: z.string().describe("New status stage for the task (e.g. 'Backlog', 'In Progress', 'Review', 'Done', or Flow stages: 'Specify', 'Clarify', 'Plan', 'Decisions', 'Tasks', 'Verify Gate', 'Implement', 'Review & Deploy')"),
-      comment: z.string().describe("Audit log / review comment explaining the work done or reason for transition"),
-      nextRole: z.string().optional().describe("Next agent profile assigned to take over the task (e.g. 'ai-developer', 'agent-dev', 'agent-qa')"),
-      auditColumnKey: z.string().optional().describe("Column key of the Audit Log column (from fusebase_swarm_init). When set, the transition is appended to the task's audit log."),
-      roleColumnKey: z.string().optional().describe("Column key of the Role column (from fusebase_swarm_init). When set with nextRole, the task's Role becomes nextRole."),
-      profile: z.string().optional().describe("Acting agent profile"),
+      dashboardId: z.string().trim().min(1).describe("Dashboard/Table ID of the swarm board"),
+      viewId: z.string().trim().min(1).describe("View ID of the swarm board"),
+      rowId: z.string().trim().min(1).describe("Row UUID of the task card to transition"),
+      groupByColumnKey: z.string().trim().min(1).describe("Column key of the status column (from get_database_schema)"),
+      newStatus: z.string().trim().min(1).describe("New status stage for the task (e.g. 'Backlog', 'In Progress', 'Review', 'Done', or Flow stages: 'Specify', 'Clarify', 'Plan', 'Decisions', 'Tasks', 'Verify Gate', 'Implement', 'Review & Deploy')"),
+      comment: z.string().trim().min(1).describe("Audit log / review comment explaining the work done or reason for transition"),
+      nextRole: z.string().trim().min(1).optional().describe("Next agent profile assigned to take over the task (e.g. 'ai-developer', 'agent-dev', 'agent-qa')"),
+      auditColumnKey: z.string().trim().min(1).optional().describe("Column key of the Audit Log column (from fusebase_swarm_init). When set, the transition is appended to the task's audit log."),
+      roleColumnKey: z.string().trim().min(1).optional().describe("Column key of the Role column (from fusebase_swarm_init). When set with nextRole, the task's Role becomes nextRole."),
+      profile: z.string().trim().min(1).optional().describe("Acting agent profile"),
     },
-    async ({ dashboardId, viewId, rowId, groupByColumnKey, newStatus, comment, nextRole, auditColumnKey, roleColumnKey, profile }) => {
-      const client = getClient(profile);
-      try {
-        const moveRes = await client.moveKanbanCard(
-          dashboardId,
-          viewId,
-          rowId,
-          groupByColumnKey,
-          newStatus,
-        );
-
-        const auditEntry = {
-          timestamp: new Date().toISOString(),
-          actingProfile: profile || "default",
-          newStatus,
-          comment,
-          handedOverTo: nextRole || null,
-        };
-
-        // Store the audit entry and the handover on the task's row when the columns are given;
-        // otherwise say plainly that they were not stored.
-        let auditStored = false;
-        if (auditColumnKey) {
-          const { rows } = await client.getDatabaseRows(dashboardId, viewId, { limit: 500 });
-          const row = rows.find((r) => r.rowUuid === rowId);
-          if (!row) throw new Error(`Task ${rowId} was moved to "${newStatus}", but the row wasn't found to record the audit entry`);
-          const previous = typeof row.cells?.[auditColumnKey] === "string" ? (row.cells[auditColumnKey] as string) : "";
-          const line = `[${auditEntry.timestamp}] ${auditEntry.actingProfile} → ${newStatus}: ${comment}${nextRole ? ` (handed over to ${nextRole})` : ""}`;
-          await client.updateDatabaseCell(dashboardId, viewId, rowId, auditColumnKey, previous ? `${previous}\n${line}` : line);
-          auditStored = true;
-        }
-        let handoverStored = false;
-        if (nextRole && roleColumnKey) {
-          await client.updateDatabaseCell(dashboardId, viewId, rowId, roleColumnKey, nextRole);
-          handoverStored = true;
-        }
-
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(
-                {
-                  success: true,
-                  message: `Task ${rowId} moved to "${newStatus}".`,
-                  audit: auditEntry,
-                  auditStored,
-                  handoverStored,
-                  ...(!auditStored ? { note: "The audit entry was not stored: pass auditColumnKey (from fusebase_swarm_init) to record it on the task." } : {}),
-                  moveResult: moveRes,
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-        };
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
+    async request => jsonResponse(await transitionTask(await getClient(request.profile), request)),
   );
 
   registerAnnotatedTool(server,
@@ -253,14 +181,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ orgId, workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const templates = await client.getDashboardTemplates(orgId, workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(templates, null, 2) },
-          ],
-        };
+        return namedResult(templates, "templates");
       } catch (error) {
         return errorResult(error);
       }
@@ -275,14 +199,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const roles = await client.getMemberRoles(orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(roles, null, 2) },
-          ],
-        };
+        return jsonResponse(roles, "roles");
       } catch (error) {
         return errorResult(error);
       }
@@ -297,14 +217,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const members = await client.getWorkspaceMembersV1(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(members, null, 2) },
-          ],
-        };
+        return jsonResponse(members, "members");
       } catch (error) {
         return errorResult(error);
       }
@@ -318,14 +234,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const summary = await client.getTasksWorkspaceSummary();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(summary, null, 2) },
-          ],
-        };
+        return jsonResponse(summary, "summary");
       } catch (error) {
         return errorResult(error);
       }
@@ -340,14 +252,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const billing = await client.getBillingInfo(orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(billing, null, 2) },
-          ],
-        };
+        return jsonResponse(billing, "billing");
       } catch (error) {
         return errorResult(error);
       }
@@ -361,14 +269,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const prefs = await client.getUserPreferences();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(prefs, null, 2) },
-          ],
-        };
+        return jsonResponse(prefs, "prefs");
       } catch (error) {
         return errorResult(error);
       }
@@ -383,10 +287,11 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ collapsed, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const res = await client.setUserSidebarCollapsed(collapsed);
         return {
+          structuredContent: { success: true, collapsed },
           content: [
             {
               type: "text" as const,
@@ -409,14 +314,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, taskId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const timeData = await client.getTaskTimeTracking(workspaceId, taskId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(timeData, null, 2) },
-          ],
-        };
+        return namedResult(timeData, "timeData");
       } catch (error) {
         return errorResult(error);
       }
@@ -430,14 +331,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const flags = await client.getAutomationFlags();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(flags, null, 2) },
-          ],
-        };
+        return namedResult(flags, "flags");
       } catch (error) {
         return errorResult(error);
       }
@@ -452,14 +349,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const status = await client.getWorkspacePremiumStatus(workspaceId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(status, null, 2) },
-          ],
-        };
+        return namedResult(status, "status");
       } catch (error) {
         return errorResult(error);
       }
@@ -474,16 +367,12 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const raw = await client.getActiveImportStatus(workspaceId);
         // The API returns an empty body when nothing is importing; say so explicitly.
         const importStatus = raw === "" || raw === undefined ? null : raw;
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(importStatus, null, 2) },
-          ],
-        };
+        return namedResult(importStatus, "importStatus");
       } catch (error) {
         return errorResult(error);
       }
@@ -497,14 +386,10 @@ export function registerMultiAgentSwarmOrchestrationTools(server: McpServer, get
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const trials = await client.getOrgTrials();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(trials, null, 2) },
-          ],
-        };
+        return jsonResponse(trials, "trials");
       } catch (error) {
         return errorResult(error);
       }

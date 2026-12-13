@@ -13,6 +13,7 @@ export interface FusebaseWorkspace {
 
 export interface FusebaseNote {
   globalId: string;
+  contentVersion?: "v2" | "markdown_v3";
   parentId: string;
   createdAt: number;
   dateAdded: number;
@@ -174,12 +175,13 @@ export interface FusebaseTask {
 }
 
 export interface FusebaseCommentThread {
-  threadId: string;
-  noteId: string;
-  resolved: boolean;
-  comments: unknown[];
-  createdAt: number;
-  updatedAt: number;
+  thread?: { globalId?: string; noteGlobalId?: string; resolved?: boolean; [key: string]: unknown };
+  threadId?: string;
+  noteId?: string;
+  resolved?: boolean;
+  comments?: number | unknown[];
+  createdAt?: number;
+  updatedAt?: number;
   [key: string]: unknown;
 }
 
@@ -471,6 +473,8 @@ export interface IsolatedStoreMigrationResult {
 export interface NotesListResponse {
   items: FusebaseNote[];
   total: number;
+  scope?: "folder";
+  folderId?: string;
 }
 
 export interface RecentNotesResponse {

@@ -11,7 +11,7 @@ import { parseEnv } from "node:util";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { assertValidProfile, loadEncryptedToken, type TokenCredentials } from "./crypto.js";
-import { loadOnePasswordEnvironment, opRead, resolveSecretReferences } from "./secret-refs.js";
+import { configureSecrets, requireServerReferences } from "./secret-refs.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -27,20 +27,17 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 export async function loadEnvironment(): Promise<void> {
   // .env first: it may hold FUSEBASE_OP_ENVIRONMENT_ID. Its values may be replaced by the Environment.
   const fromFiles = process.env.FUSEBASE_NO_DOTENV !== "1" ? loadDotEnvFiles() : new Set<string>();
-  // The service account token first (desktop app prompt), then the Environment it can read.
-  resolveSecretReferences(process.env, opRead, ["FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN"]);
-  await loadOnePasswordEnvironment(process.env, { overridable: fromFiles });
-  resolveSecretReferences();
+  await configureSecrets(process.env, fromFiles);
 }
 
 /** Synchronous variant without the 1Password Environment (.env files and op:// references only). */
 export function loadDotEnv(): void {
   if (process.env.FUSEBASE_NO_DOTENV !== "1") loadDotEnvFiles();
-  resolveSecretReferences();
+  requireServerReferences(process.env);
 }
 
 /** Load .env files; existing env vars win. Returns the names this call set. */
-function loadDotEnvFiles(): Set<string> {
+export function loadDotEnvFiles(): Set<string> {
   const set = new Set<string>();
   const envPath = path.join(PROJECT_ROOT, ".env");
   if (fs.existsSync(envPath)) {
@@ -52,6 +49,21 @@ function loadDotEnvFiles(): Set<string> {
     }
   }
   return set;
+}
+
+/** Tenant names are hostnames, not origins or URLs. */
+export function assertTenantHost(host: string): void {
+  if (!/^[a-z0-9][a-z0-9.-]*(?::\d{1,5})?$/i.test(host) || host.includes("..") || !URL.canParse("https://" + host)) {
+    throw new Error("FUSEBASE_HOST must be a tenant hostname without https:// or a path.");
+  }
+}
+
+/** Treat misspelled booleans as configuration errors. */
+export function envFlag(env: NodeJS.ProcessEnv, name: string) {
+  const value = env[name]?.trim().toLowerCase();
+  if (value === undefined || ["0", "false", "no", "off"].includes(value)) return false;
+  if (["1", "true", "yes", "on"].includes(value)) return true;
+  throw new Error(`${name} must be true or false.`);
 }
 
 export type TokenConfig = TokenCredentials;

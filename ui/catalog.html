@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FuseBase tool explorer</title>
+  <style>
+    /* COMMON_CSS */
+    .read { color:var(--brand); background:var(--soft) }
+    .write { color:var(--attention); background:var(--gold) }
+    #tools { max-height:385px; overflow:auto; overscroll-behavior:contain; border-block:1px solid var(--line); scrollbar-gutter:stable }
+    .parameter { margin-top:6px; padding:7px 9px; border-radius:7px; background:var(--wash) }
+    .parameter span { color:var(--muted); font-size:12px }
+    .parameter b { font:600 12px ui-monospace,Consolas,monospace }
+    .schema { margin-top:9px; border:1px solid var(--line); border-radius:8px }
+    .schema summary { font-weight:600; padding:7px 9px }
+    .schema summary::before { font-size:17px }
+    .schema pre { margin:0 }
+    h2 { font-size:13px; margin-top:11px }
+    @media(max-width:515px) {
+      input { flex-basis:100% }
+      select { flex:1; font-size:13px; padding-inline:5px }
+      strong { font-size:12px }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <rect x="2" y="2" width="8" height="8" rx="2"/><rect x="14" y="2" width="8" height="8" rx="2"/>
+      <rect x="2" y="14" width="8" height="8" rx="2"/><path d="M18 14v8m-4-4h8"/>
+    </svg>
+    <div><div class="label">FuseBase</div><h1>Tool explorer</h1></div>
+    <span class="pill" id="tier" hidden></span>
+  </header>
+  <div id="filters" role="search" hidden>
+    <input type="search" id="query" maxlength="200" autocomplete="off" placeholder="Find tools by name or keyword" aria-label="Find tools">
+    <select id="route" aria-label="Connection">
+      <option value="">All connections</option><option value="gate">Gate</option><option value="dashboards">Dashboards</option>
+      <option value="web">Web</option><option value="gate+web">Gate + web</option><option value="cli">CLI</option><option value="local">Local</option>
+    </select>
+    <select id="effect" aria-label="Tool effects">
+      <option value="">All effects</option><option value="true">Read only</option><option value="false">Can write</option>
+    </select>
+    <button id="find" class="primary">Search</button>
+  </div>
+  <div class="byline"><span id="count" role="status">Loading tools…</span><span id="active"></span></div>
+  <div id="tools" aria-label="Matching tools" role="region"></div>
+  <p id="notice" role="status" hidden></p>
+  <footer>
+    <span>Inspect tools without running them.</span>
+    <div class="pages" hidden><button id="back">Previous</button><button id="next">Next</button></div>
+  </footer>
+</main>
+<script>/* BUNDLED_APP */</script>
+</body>
+</html>

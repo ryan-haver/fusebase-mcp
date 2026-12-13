@@ -61,7 +61,7 @@ describe("search_tasks query", () => {
       const { offset, limit } = JSON.parse(String(init?.body));
       return new Response(JSON.stringify({ offset, limit: Math.min(offset + limit, all.length), total: all.length, tasks: all.slice(offset, offset + limit) }), { status: 200, headers: { "content-type": "application/json" } });
     }));
-    const client = new FusebaseClient({ host: "search-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false } as any);
+    const client = new FusebaseClient({ host: "search-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false });
     const res = await client.searchTasks("ws", { query: "deploy", limit: 2 });
     expect(res.total).toBe(3);
     expect(res.tasks.map((t) => t.globalId)).toEqual(["t0", "t50"]);
@@ -71,25 +71,70 @@ describe("search_tasks query", () => {
 describe("fusebase_swarm_task_transition", () => {
   const base = { dashboardId: "d", viewId: "v", rowId: "r1", groupByColumnKey: "status", newStatus: "Review", comment: "Tests pass" };
 
-  it("appends the audit entry to the Audit Log and hands over the Role", async () => {
-    const updateDatabaseCell = vi.fn(async () => ({ success: true }));
-    const s = await server({
-      moveKanbanCard: async () => ({ success: true }),
-      getDatabaseRows: async () => ({ rows: [{ rowUuid: "r1", cells: { audit: "[earlier] agent-pm → In Progress: started" } }] }),
-      updateDatabaseCell,
+  const getViewSchema = async () => ({ columns: [
+    { key: "status", name: "Status", type: "label", labels: [{ name: "Review", nanoid: "s" }] },
+    { key: "role", name: "Role", type: "label", labels: [{ name: "agent-qa", nanoid: "q" }] },
+    { key: "audit", name: "Audit Log", type: "string" },
+  ] });
+  const full = { ...base, nextRole: "agent-qa", auditColumnKey: "audit", roleColumnKey: "role", profile: "agent-dev" };
+  const name = "fusebase_swarm_task_transition";
+  it("fetches the exact row and submits status, role and audit as one batch", async () => {
+    const previous = "[earlier] agent-pm → In Progress: started";
+    const batchPutDashboardData = vi.fn().mockResolvedValue({ success: true });
+    const getDatabaseRows = vi.fn().mockResolvedValue({ rows: [{ rowUuid: "r1", cells: { audit: previous } }] });
+    const s = await server({ getViewSchema, getDatabaseRows, batchPutDashboardData });
+    const result = await s.callText(name, full);
+    expect(result.isError, result.text).toBe(false);
+    expect(JSON.parse(result.text)).toMatchObject({ auditStored: true, handoverStored: true });
+    expect(getDatabaseRows).toHaveBeenCalledExactlyOnceWith("d", "v", {
+      rowIds: ["r1"], columnKeys: ["audit"], resolveNames: false, cacheStrategy: "bypass",
     });
-    const { text } = await s.callText("fusebase_swarm_task_transition", { ...base, nextRole: "agent-qa", auditColumnKey: "audit", roleColumnKey: "role", profile: "agent-dev" });
-    expect(JSON.parse(text)).toMatchObject({ auditStored: true, handoverStored: true });
-    const auditCall = updateDatabaseCell.mock.calls.find((c: unknown[]) => c[3] === "audit") as unknown[];
-    expect(String(auditCall[4])).toMatch(/^\[earlier\] agent-pm → In Progress: started\n\[.+\] agent-dev → Review: Tests pass \(handed over to agent-qa\)$/);
-    expect(updateDatabaseCell).toHaveBeenCalledWith("d", "v", "r1", "role", "agent-qa");
+    expect(batchPutDashboardData).toHaveBeenCalledExactlyOnceWith("d", "v", [{
+      create_new_row: false, root_index_value: "r1", values: [
+        { item_key: "status", value: ["s"] }, { item_key: "role", value: ["q"] },
+        { item_key: "audit", value: expect.stringMatching(/^\[earlier\] agent-pm → In Progress: started\n\[.+\] agent-dev → Review: Tests pass \(handed over to agent-qa\)$/) },
+      ],
+    }]);
   });
 
-  it("says the audit entry wasn't stored when no Audit Log column is given", async () => {
-    const s = await server({ moveKanbanCard: async () => ({ success: true }) });
-    const { text } = await s.callText("fusebase_swarm_task_transition", base);
-    expect(JSON.parse(text)).toMatchObject({ auditStored: false, handoverStored: false });
+  it("attributes the audit to the active profile even when the request has no override", async () => {
+    const s = await server({ activeProfile: "agent-pm", getViewSchema, batchPutDashboardData: async () => ({ success: true }) });
+    const { text } = await s.callText(name, base);
+    expect(JSON.parse(text)).toMatchObject({ auditStored: false, handoverStored: false, audit: { actingProfile: "agent-pm" } });
     expect(JSON.parse(text).note).toMatch(/not stored/);
+  });
+
+  it("prevents partial changes when role, status, audit data or selection are invalid", async () => {
+    const batchPutDashboardData = vi.fn();
+    const getDatabaseRows = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ rowUuid: "other", cells: {} }] })
+      .mockResolvedValueOnce({ rows: [{ rowUuid: "r1", cells: { audit: { nested: "data" } } }] });
+    const s = await server({ getViewSchema, getDatabaseRows, batchPutDashboardData });
+    for (const args of [
+      { ...base, nextRole: "agent-qa" }, { ...full, newStatus: "No such status" }, { ...full, nextRole: "unknown" },
+      { ...full, roleColumnKey: "status" }, { ...full, auditColumnKey: "absent" }, full, full, full,
+    ]) expect((await s.callText(name, args)).isError).toBe(true);
+    expect(getDatabaseRows).toHaveBeenCalledTimes(3);
+    expect(batchPutDashboardData).not.toHaveBeenCalled();
+  });
+
+  it("serializes concurrent transitions on the same row to preserve both entries", async () => {
+    let audit = "";
+    const s = await server({
+      getViewSchema,
+      getDatabaseRows: async () => ({ rows: [{ rowUuid: "r1", cells: { audit } }] }),
+      batchPutDashboardData: async (_d: string, _v: string, [row]: { values: { value: string }[] }[]) => {
+        await new Promise(resolve => setTimeout(resolve, 8));
+        audit = row.values[2].value;
+        return { success: true };
+      },
+    });
+    const results = await Promise.all(["first", "second"].map(comment => s.callText(name, { ...full, comment })));
+    expect(results.map(r => r.isError)).toEqual([false, false]);
+    expect(audit.split("\n")).toHaveLength(2);
+    expect(audit).toContain("first");
+    expect(audit).toContain("second");
   });
 });
 
@@ -106,18 +151,17 @@ describe("list_folders", () => {
 });
 
 describe("add_database_row without values (COR-28)", () => {
-  it("finds the new row's id when FuseBase doesn't return it", async () => {
-    let created = false;
-    const client = new FusebaseClient({ host: "addrow-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false } as any);
-    Object.assign(client, {
-      batchPutDashboardData: async () => {
-        created = true;
-        return { success: true, message: "Successfully updated 0 dashboard value(s)" };
-      },
-      getDatabaseRows: async () => ({ rows: [{ rowUuid: "a" }, { rowUuid: "b" }, ...(created ? [{ rowUuid: "new" }] : [])] }),
-    });
+  it("supplies the new row ID for an empty web insert without reading the whole table", async () => {
+    const request = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ success: true, message: "Successfully updated 0 dashboard value(s)" }));
+    vi.stubGlobal("fetch", request);
+    const client = new FusebaseClient({ host: "addrow-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false });
     const res = await client.addDatabaseRow("custom", { dashboardId: "d", viewId: "v" });
-    expect(res.rowUuid).toBe("new");
+    expect(res.rowUuid).toMatch(/^[0-9a-f-]{36}$/);
+    expect(request).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      rows: [{ create_new_row: true, root_index_value: res.rowUuid, values: [] }],
+    });
   });
 });
 
@@ -128,7 +172,7 @@ describe("publish_page_to_portal (COR-29)", () => {
       bodies.push(String(init?.body));
       return new Response(JSON.stringify({ globalId: "p1" }), { status: 200, headers: { "content-type": "application/json" } });
     }));
-    const client = new FusebaseClient({ host: "portal-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false } as any);
+    const client = new FusebaseClient({ host: "portal-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false });
     await client.setPagePortalShare("ws", "p1", true);
     expect(JSON.parse(bodies[0])).toEqual({ note: { isPortalShare: true } });
   });

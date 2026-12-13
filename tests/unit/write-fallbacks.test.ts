@@ -19,12 +19,12 @@ function fakeBridge() {
     hasDashboards: false,
     isConfigured: true,
     getIdentity: vi.fn(async () => ({ orgId: "unit-org" })),
-    toolCall: vi.fn(async () => ({ data: { note: { globalId: "gate-note" } } })),
+    toolCall: vi.fn(async (op?: string) => ({ data: { note: op === "appendWorkspaceNoteContent" ? { globalId: "p", md: "hello" } : { globalId: "gate-note" } } })),
   };
 }
 
 function client(bridge = fakeBridge()) {
-  const c = new FusebaseClient({ host: "unit-test.invalid", orgId: "unit-org", cookie: "eversessionid=s", autoRefresh: false, gateBridge: bridge as any });
+  const c = new FusebaseClient({ host: "unit-test.invalid", orgId: "unit-org", cookie: "eversessionid=s", autoRefresh: false, gateBridge: bridge as unknown as import("../../src/gate-bridge.js").FusebaseGateBridge });
   return { c, bridge };
 }
 
@@ -65,6 +65,14 @@ describe("createPage fallback (COR-1)", () => {
     const { c, bridge } = client();
     await expect(c.createPage("ws", "Title")).rejects.toThrow(/502/);
     expect(bridge.toolCall).not.toHaveBeenCalled();
+  });
+
+  it("keeps HTTP 200 business rejections on the original route", async () => {
+    const calls = stubFetch(json({ success: false, message: "invalid destination" }));
+    const { c, bridge } = client();
+    await expect(c.createPage("ws", "Title")).rejects.toThrow(/invalid destination/);
+    expect(bridge.toolCall).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
   });
 
   it("falls back to Gate when the web API rejects the session (401)", async () => {
@@ -124,7 +132,7 @@ describe("isolated SQL writes (COR-1)", () => {
     const bridge = fakeBridge();
     bridge.toolCall.mockRejectedValue(new Error("Upstream FuseBase [applyIsolatedStoreSqlMigrations] error: syntax error"));
     const { c } = client(bridge);
-    await expect(c.applyIsolatedStoreSqlMigrations("store", [{ name: "0001", sql: "CREATE TABLE t()" }] as any, "dev")).rejects.toThrow(/syntax error/);
+    await expect(c.applyIsolatedStoreSqlMigrations("store", { migrations: [{ name: "0001", version: 1, checksum: "c", sql: "CREATE TABLE t()" }] }, "dev", true, true)).rejects.toThrow(/syntax error/);
     expect(calls.filter((x) => x.url.includes("/migrations"))).toHaveLength(0);
   });
 });

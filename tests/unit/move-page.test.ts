@@ -6,8 +6,8 @@
 import { describe, expect, it } from "vitest";
 import { FusebaseClient, moveDestination } from "../../src/client.js";
 
-function client(overrides: Partial<Record<"getPage" | "movePage" | "listPages", (...args: any[]) => Promise<any>>>) {
-  const c = new FusebaseClient({ host: "move-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false } as any);
+function client(overrides: Partial<Record<"getPage" | "movePage" | "listPages", unknown>>) {
+  const c = new FusebaseClient({ host: "move-unit.invalid", orgId: "o", cookie: "eversessionid=s", autoRefresh: false });
   Object.assign(c, overrides);
   return c;
 }
@@ -35,7 +35,7 @@ describe("movePageAndResolve (COR-26)", () => {
         moved = true;
         return { id: "op1" };
       },
-      listPages: async (_ws: string, opts: any) => ({
+      listPages: async (_ws: string, opts: { rootId: string }) => ({
         total: 2,
         items: opts.rootId === "f1"
           ? [{ globalId: "old-same-title", title: "Plan", createdAt: now() - 3600 }, { globalId: "p2", title: "Plan", createdAt: now() }]
@@ -59,6 +59,15 @@ describe("movePageAndResolve (COR-26)", () => {
       listPages: async () => ({ items: [], total: 0 }),
     });
     await expect(c.movePageAndResolve("ws", "p1", { folderId: "f1" }, fast)).rejects.toThrow(/wasn't found in the destination/);
+  });
+
+  it("does not guess which of two recent pages with the same title is the result", async () => {
+    const c = client({
+      getPage: async () => ({ globalId: "p1", title: "Plan", parentId: "old" }),
+      movePage: async () => ({ id: "op2" }),
+      listPages: async () => ({ items: ["p2", "p3"].map(globalId => ({ globalId, title: "Plan", createdAt: now() })) }),
+    });
+    await expect(c.movePageAndResolve("ws", "p1", { folderId: "new" }, fast)).rejects.toThrow(/Multiple destination/);
   });
 
   it("doesn't accept an unmoved page: a move to root that FuseBase ignored fails (COR-27)", async () => {

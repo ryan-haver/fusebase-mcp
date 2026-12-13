@@ -7,7 +7,7 @@ describe("markdownToSchema: GFM table", () => {
 |:-----|:----:|-------:|:------:|
 | Alice | Eng | $140,000 | [x] |
 | Bob | Ops | $90,000 | [ ] |`;
-  const table = markdownToSchema(md).find((b) => b.type === "table") as any;
+  const table = markdownToSchema(md).find((b) => b.type === "table")!;
 
   it("parses to a table block with 4 columns and 2 rows", () => {
     expect(table).toBeTruthy();
@@ -18,30 +18,30 @@ describe("markdownToSchema: GFM table", () => {
   it("infers currency and checkbox columns", () => {
     expect(table.columns[2].type).toBe("currency");
     expect(table.columns[3].type).toBe("checkbox");
-    expect(table.rows[0].cells[2].value).toBe(140000);
-    expect(table.rows[0].cells[3].checked).toBe(true);
+    expect(table.rows[0].cells[2]).toMatchObject({ cellType: "currency", value: 140000 });
+    expect(table.rows[0].cells[3]).toMatchObject({ cellType: "checkbox", checked: true });
   });
 });
 
 describe("markdownToSchema: other blocks", () => {
   it("maps a GitHub WARNING callout to a yellow hint", () => {
-    const hint = markdownToSchema("> [!WARNING]\n> Critical system update needed").find((b) => b.type === "hint") as any;
+    const hint = markdownToSchema("> [!WARNING]\n> Critical system update needed").find((b) => b.type === "hint");
     expect(hint?.color).toBe("yellow");
   });
 
   it("parses an image with caption", () => {
-    const img = markdownToSchema('![Network Architecture](https://example.com/net.png "Topology")').find((b) => b.type === "image") as any;
+    const img = markdownToSchema('![Network Architecture](https://example.com/net.png "Topology")').find((b) => b.type === "image");
     expect(img?.src).toBe("https://example.com/net.png");
     expect(img?.caption?.[0]?.text).toBe("Topology");
   });
 
   it("parses <details> into a toggle with its summary", () => {
-    const toggle = markdownToSchema("<details>\n<summary>Database Secrets</summary>\nPassword is hidden\n</details>").find((b) => b.type === "toggle") as any;
+    const toggle = markdownToSchema("<details>\n<summary>Database Secrets</summary>\nPassword is hidden\n</details>").find((b) => b.type === "toggle");
     expect(toggle?.summary?.[0]?.text).toBe("Database Secrets");
   });
 
   it("parses headings and code fences exactly", () => {
-    const blocks = markdownToSchema("# Title\n\n```ts\nconst a = 1; // # not a heading | not a table\n```") as any[];
+    const blocks = markdownToSchema("# Title\n\n```ts\nconst a = 1; // # not a heading | not a table\n```");
     expect(blocks[0]).toMatchObject({ type: "heading", level: 1, children: [{ text: "Title" }] });
     expect(blocks[1]).toMatchObject({ type: "code", code: "const a = 1; // # not a heading | not a table" });
   });
@@ -52,13 +52,13 @@ describe("markdownToSchema: other blocks", () => {
 
   // CON-7: CRLF input leaves "\r" in heading text and code lines.
   it("normalises CRLF line endings (CON-7)", () => {
-    const blocks = markdownToSchema("# Title\r\n\r\nBody\r\n") as any[];
-    expect(blocks[0].children[0].text).toBe("Title");
+    const blocks = markdownToSchema("# Title\r\n\r\nBody\r\n");
+    expect(blocks[0]).toMatchObject({ type: "heading", children: [{ text: "Title" }] });
   });
 
   // CON-7: numeric-looking cells are coerced, losing leading zeros.
   it("keeps leading zeros in table cells (CON-7)", () => {
-    const table = markdownToSchema("| City | Zip |\n|---|---|\n| Boston | 02134 |").find((b) => b.type === "table") as any;
+    const table = markdownToSchema("| City | Zip |\n|---|---|\n| Boston | 02134 |").find((b) => b.type === "table")!;
     expect(table).toBeTruthy();
     expect(JSON.stringify(table.rows)).toContain("02134");
   });

@@ -59,10 +59,9 @@ describe("FusebaseCliManager.executeCommand (SEC-6)", () => {
   });
 
   function fakeChild() {
-    const child: any = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.kill = vi.fn();
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(),
+    });
     setTimeout(() => child.emit("close", 0), 0);
     return child;
   }
@@ -88,14 +87,14 @@ describe("FusebaseCliManager.executeCommand (SEC-6)", () => {
   function useCli(cliPath: string) {
     Object.defineProperty(process, "platform", { value: "win32" });
     vi.spyOn(FusebaseCliManager, "getCliPath").mockReturnValue(cliPath);
-    vi.mocked(spawn).mockImplementation(() => fakeChild());
+    vi.mocked(spawn).mockImplementation(() => fakeChild() as unknown as ReturnType<typeof spawn>);
   }
 
   it("runs an npm .cmd shim's JS entry point with node, without a shell", async () => {
     useCli(writeShim(true));
     const res = await FusebaseCliManager.executeCommand("init", ["--name", "x & calc"]);
     expect(res.success).toBe(true);
-    const [command, args, opts] = vi.mocked(spawn).mock.calls[0] as any[];
+    const [command, args, opts] = vi.mocked(spawn).mock.calls[0];
     expect(command).toBe(process.execPath);
     expect(args[0]).toBe(path.join(tmp, "node_modules", "fusebase", "bin", "cli.js"));
     expect(args.slice(1)).toEqual(["init", "--name", "x & calc"]);
@@ -113,7 +112,7 @@ describe("FusebaseCliManager.executeCommand (SEC-6)", () => {
   it("quotes plain arguments when a shim has to go through the shell", async () => {
     useCli(writeShim(false));
     await FusebaseCliManager.executeCommand("init", ["--name", "my app"]);
-    const [, args, opts] = vi.mocked(spawn).mock.calls[0] as any[];
+    const [, args, opts] = vi.mocked(spawn).mock.calls[0];
     expect(opts.shell).toBe(true);
     expect(args).toEqual(["init", "--name", '"my app"']);
   });

@@ -11,8 +11,8 @@ import type * as httpTypes from "http";
 const httpServers: httpTypes.Server[] = [];
 vi.mock("http", async (importOriginal) => {
   const actual = await importOriginal<typeof import("http")>();
-  const createServer = ((...args: any[]) => {
-    const server = (actual.createServer as any)(...args);
+  const createServer = ((...args: Parameters<typeof actual.createServer>) => {
+    const server = actual.createServer(...args);
     httpServers.push(server);
     return server;
   }) as typeof actual.createServer;
@@ -145,13 +145,13 @@ describe("proxy relay SOCKS5 handshake (COR-15)", () => {
 
   /** Stub DNS: IP literals resolve to themselves, names come from `table` (missing → ENOTFOUND). */
   function stubDns(table: Record<string, { 4?: string; any?: { address: string; family: number } }>) {
-    vi.spyOn(dns.promises, "lookup").mockImplementation((async (host: string, opts?: any) => {
+    vi.spyOn(dns.promises, "lookup").mockImplementation((async (host: string, opts: dns.LookupOneOptions = {}) => {
       if (net.isIP(host)) return realLookup(host, opts);
       const entry = table[host];
       const hit = opts?.family === 4 ? (entry?.[4] ? { address: entry[4], family: 4 } : undefined) : entry?.any ?? (entry?.[4] ? { address: entry[4], family: 4 } : undefined);
       if (!hit) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
       return hit;
-    }) as any);
+    }) as typeof dns.promises.lookup);
   }
 
   async function start(opts: Parameters<typeof startFakeSocks>[0] = {}, creds = { username: "user", password: "pass" }) {

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "fusebase": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/index.js",
+        "--transport",
+        "stdio"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "FUSEBASE_NO_DOTENV": "1",
+        "FUSEBASE_DATA_DIR": "${PLUGIN_DATA}/data",
+        "FUSEBASE_LOCK_PROFILE": "true",
+        "FUSEBASE_READ_ONLY": "true",
+        "FUSEBASE_TOOL_ALLOWLIST": "check_session_health,check_version,search_tools,list_workspaces,list_folders,list_pages,search_pages,get_page,get_page_content,list_folder_files,list_dashboards,list_databases,get_database_schema,get_database_rows,list_database_row_ids,list_database_relations,get_tags,get_members,list_portals,get_portal_pages"
+      }
+    }
+  }
+}

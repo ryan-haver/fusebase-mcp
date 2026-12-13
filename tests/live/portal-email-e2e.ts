@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { buildClient } from "../../src/client-factory.js";
-import { gateList } from "../../src/gate-bridge.js";
+import { gateList, gatePayload } from "../../src/gate-bridge.js";
 import { atomicWrite } from "../../src/runtime-data.js";
 import { assert, runSuite } from "./lib/harness.js";
 import { runPortalFixture, cleanupPortalFixture, type PortalFixtureApi } from "./lib/portal-fixture.js";
@@ -22,7 +22,7 @@ runSuite("Disposable portal email lifecycle", async () => {
   const linkSchema = z.object({ magicLinks: z.array(z.object({ id: z.union([z.string(), z.number()]) })) });
   const api: PortalFixtureApi = {
     users: async () => z.array(z.object({ id: z.number(), email: z.string(), role: z.string() })).parse(gateList(await gate("listOrgUsers", { includeMetadata: false }), "users", "listOrgUsers")),
-    createWorkspace: async title => { const result = await gate("createWorkspace", { body: { title } }); return z.object({ id: z.string() }).parse(result.data ?? result).id; },
+    createWorkspace: async title => { const result = await gate("createWorkspace", { body: { title } }); return z.object({ id: z.string() }).parse(gatePayload(result)).id; },
     workspace: async id => {
       try {
         const detail = z.object({globalId:z.string(),orgId:z.string(),title:z.string().optional(),name:z.string().optional()}).parse(await client.getWorkspaceDetail(id));

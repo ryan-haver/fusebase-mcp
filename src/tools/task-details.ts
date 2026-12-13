@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, namedResult } from "./helpers.js";
 
-export function registerTaskDetailsTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerTaskDetailsTools(server: McpServer, getClient: ClientProvider): void {
   // === Task Details ===
 
   registerAnnotatedTool(server,
@@ -15,14 +15,10 @@ export function registerTaskDetailsTools(server: McpServer, getClient: (profile?
       taskId: z.string().describe("Task ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ workspaceId, taskId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const desc = await client.getTaskDescription(workspaceId, taskId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(desc, null, 2) },
-          ],
-        };
+        return namedResult(desc, "description");
       } catch (error) {
         return errorResult(error);
       }

@@ -20,6 +20,15 @@ describe("parseCounts", () => {
     expect(parseCounts("      Tests  2 failed | 380 passed (382)\n")).toEqual({ assertions: { passed: 380, total: 382 } });
   });
 
+  it("records platform skips and pending tests separately from executed assertions", () => {
+    expect(parseCounts("\u001b[1m Tests \u001b[0m 968 passed | 2 skipped (970)\r\n")).toEqual({
+      assertions: { passed: 968, total: 968 }, skipped: 2,
+    });
+    expect(parseCounts("Tests  1 failed | 8 passed | 1 todo (10)\n")).toEqual({
+      assertions: { passed: 8, total: 9 }, skipped: 1,
+    });
+  });
+
   it("returns nothing for stages that print no counts", () => {
     expect(parseCounts("Found 0 errors.")).toEqual({});
   });

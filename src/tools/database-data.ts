@@ -1,52 +1,86 @@
+import { textWindow, windowFields } from "./text-window.js";
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResult, jsonResponse, namedResult } from "./helpers.js";
+import { dataFields, viewFields } from "../dashboard-query.js";
+import { defaultView } from "../dashboard-selection.js";
+import { resolveColumn } from "../dashboard-reads.js";
+import { cellValue, validateRows } from "../dashboard-writes.js";
+import { publicErrorMessage } from "../error-redaction.js";
+import type { BatchPutDashboardRow } from "../types.js";
 
-export function registerDatabaseDataTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+const expectedSchemaHash = z.string().regex(/^[0-9a-f]{64}$/).optional()
+  .describe("Compare the schemaHash from get_database_schema before modifying the view. Stop if any column or schema setting changed.");
+
+function sameTarget(ids: Record<string, string | undefined>) {
+  const supplied = Object.values(ids).filter(id => id !== undefined);
+  if (supplied.some(id => !id.trim()) || new Set(supplied).size > 1) {
+    throw new Error(`Supply one nonempty identifier. The aliases ${Object.keys(ids).join(", ")} must agree.`);
+  }
+  return supplied[0];
+}
+
+function createdId(value: unknown) {
+  const parsed = z.object({ global_id: z.string().min(1).optional(), id: z.string().min(1).optional() }).safeParse(value);
+  return parsed.data?.global_id ?? parsed.data?.id;
+}
+
+export function registerDatabaseDataTools(server: McpServer, getClient: ClientProvider): void {
   // === Database Data ===
 
   registerAnnotatedTool(server,
-    "get_database_data",
-    "Get structured data from a Fusebase database/table view. Requires the dashboard UUID and view UUID, which can be found in the URL when viewing a database in the Fusebase UI. Supports pagination via page and limit parameters.",
+    "list_dashboards",
+    "Discover readable tables, including standalone dashboards, with compact names and view IDs. Use a web session or Dashboards token. Start unfiltered and follow nextPage until null.",
     {
-      dashboardId: z.string().describe("Dashboard UUID (from the database URL)"),
-      viewId: z.string().describe("View UUID (from the database URL)"),
-      page: z.number().optional().describe("Page number (default: 1)"),
-      limit: z.number().optional().describe("Results per page (default: server default)"),
-      profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ dashboardId, viewId, page, limit, profile }) => {
-      const client = getClient(profile);
-      try {
-        const data = await client.getDatabaseData(dashboardId, viewId, { page, limit });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(data, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return errorResult(error);
-      }
+      includeLinks: z.boolean().optional().describe("Include up to 10 MCP schema resource links when available for this profile and policy."),
+      databaseId: z.string().trim().min(1).optional().describe("Limit to one database UUID. Omit to include standalone dashboards."),
+      page: z.number().int().positive().default(1).describe("Page number from the previous nextPage, starting at 1"),
+      limit: z.number().int().min(1).max(100).default(25).describe("Dashboards per page (1–100)"),
+      profile: z.string().optional().describe("Named authentication profile"),
     },
+    async ({ page, limit, databaseId, profile }) => jsonResult(await (await getClient(profile)).listDashboards(page, limit, databaseId)),
+  );
+
+  registerAnnotatedTool(server,
+    "list_database_row_ids",
+    "List row UUIDs across a custom dashboard, including empty rows. No view filters or cell values. Continue with nextOffset until null. Use get_database_rows to verify values.",
+    {
+      dashboardId: z.string().trim().min(1).describe("Custom table ID from list_dashboards"),
+      limit: z.number().int().min(1).max(500).default(100).describe("Maximum row IDs per call (1–500)"),
+      offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 500).default(0).describe("Previous nextOffset, or 0 to start"),
+      profile: z.string().optional().describe("Named authentication profile"),
+    },
+    async ({ dashboardId, offset, limit, profile }) =>
+      jsonResult(await (await getClient(profile)).listDatabaseRowIds(dashboardId, offset, limit)),
+  );
+
+  registerAnnotatedTool(server,
+    "get_database_data",
+    "Get raw view rows with optional row IDs, column keys, filters and a sort. Use get_database_rows for friendly names and pagination metadata.",
+    {
+      dashboardId: z.string().trim().min(1).describe("Dashboard UUID"),
+      viewId: z.string().trim().min(1).describe("View UUID"),
+      ...dataFields,
+      profile: z.string().optional().describe("Agent profile to use for authentication"),
+    }, async ({ dashboardId, viewId, profile, ...query }) =>
+      jsonResult(await (await getClient(profile)).getDatabaseData(dashboardId, viewId, query)),
   );
 
   registerAnnotatedTool(server,
     "list_databases",
-    "List all databases/dashboards in the organization. Returns dashboard and view UUIDs that can be used with get_database_data. Probes known entity types (spaces, clients) plus any custom entities you specify.",
+    "Find database tables and view IDs. Includes standalone dashboards. For a compact paginated list use list_dashboards.",
     {
-      orgId: z.string().optional().describe("Organization ID (defaults to env FUSEBASE_ORG_ID)"),
-      customEntities: z.array(z.string()).optional().describe("Additional entity types to probe beyond defaults (spaces, clients)"),
+      orgId: z.string().optional().describe("Organization ID of the selected profile (defaults to the configured organization)"),
+      includeLinks: z.boolean().optional().describe("Include up to 10 MCP links to default view schemas for the active profile under an unfiltered policy."),
+      customEntities: z.array(z.string()).optional().describe("Deprecated. Discovery now returns every readable table, including custom entities."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ orgId, customEntities, profile }) => {
-      const client = getClient(profile);
+    }, async ({ orgId, profile }) => {
+      const client = await getClient(profile);
       try {
-        const databases = await client.listDatabases(orgId, customEntities);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(databases, null, 2) },
-          ],
-        };
+        const databases = await client.listDatabases(orgId);
+        return jsonResponse(databases, "databases");
       } catch (error) {
         return errorResult(error);
       }
@@ -57,24 +91,12 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
     "get_database_entity",
     "Get data from a specific database entity type (e.g. clients, spaces). Automatically discovers the correct dashboard/view UUIDs for the entity. Supports pagination.",
     {
-      entity: z.string().describe("Entity type (e.g. 'clients', 'spaces', 'portals')"),
-      page: z.number().optional().describe("Page number (default: 1)"),
-      limit: z.number().optional().describe("Results per page"),
-      orgId: z.string().optional().describe("Organization ID (defaults to env FUSEBASE_ORG_ID)"),
+      entity: z.string().trim().min(1).describe("Entity type (e.g. clients, spaces or portals)"),
+      ...dataFields,
+      orgId: z.string().optional().describe("Organization ID (defaults to the configured organization)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ entity, page, limit, orgId, profile }) => {
-      const client = getClient(profile);
-      try {
-        const data = await client.getDatabaseEntity(entity, { page, limit }, orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(data, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
+    }, async ({ entity, orgId, profile, ...query }) =>
+      jsonResponse(await (await getClient(profile)).getDatabaseEntity(entity, query, orgId), "data"),
   );
 
   registerAnnotatedTool(server,
@@ -88,26 +110,20 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       isPublic: z.boolean().optional().describe("Whether the database is public (defaults to false)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ title, description, icon, color, isPublic, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        const result: any = await client.createDatabase(title, { description, icon, color, isPublic });
-        const dbData = result?.data || result;
-        const databaseId = dbData?.global_id || dbData?.id || result?.databaseId;
-        const dashboard = dbData?.dashboards?.[0];
-        const dashboardId = dashboard?.global_id || dashboard?.id || result?.dashboardId;
-        const view = dashboard?.views?.[0];
-        const viewId = view?.global_id || view?.id || result?.viewId;
-        const responseData = {
-          databaseId,
-          dashboardId,
-          viewId,
-          ...result,
-        };
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(responseData, null, 2) },
-          ],
-        };
+        const result = await client.createDatabase(title, { description, icon, color, isPublic });
+        const db = result.data ?? result;
+        const databaseId = createdId(db) ?? ("databaseId" in result ? result.databaseId : undefined);
+        if (result.success === false || !databaseId) {
+          throw new Error("Database creation was not confirmed. Check list_databases before retrying.");
+        }
+        const dashboard = db.dashboards?.[0];
+        return jsonResult({
+          ...result, databaseId,
+          dashboardId: createdId(dashboard) ?? ("dashboardId" in result ? result.dashboardId : undefined),
+          viewId: createdId(defaultView(dashboard?.views)) ?? ("viewId" in result ? result.viewId : undefined),
+        });
       } catch (error) {
         return errorResult(error);
       }
@@ -118,22 +134,19 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
     "add_database_row",
     "Add a new row to a database table or entity. Uses canonical batchPutDashboardData with create_new_row: true. You can optionally supply initial column values as a key-value map (using column display names or opaque item_keys).",
     {
-      entity: z.string().describe("Entity type (e.g. 'clients', 'spaces', 'custom')"),
-      databaseId: z.string().optional().describe("Database UUID (required for custom databases, from create_database)"),
-      dashboardId: z.string().optional().describe("Dashboard UUID (required for custom databases, from create_database)"),
+      entity: z.string().trim().min(1).describe("Entity type (e.g. 'clients', 'spaces', 'custom')"),
+      databaseId: z.string().optional().describe("Parent database UUID (optional when supplying dashboardId)"),
+      dashboardId: z.string().optional().describe("Dashboard UUID. Supply this for an exact selection, especially for databases with multiple tables."),
       viewId: z.string().optional().describe("View UUID (optional, auto-discovered from dashboard if omitted)"),
+      rowUuid: z.uuid().optional().describe("Optional new row UUID for reconciliation. Generated when omitted. Check this ID before retrying a timeout."),
       values: z.record(z.string(), z.unknown()).optional().describe("Initial column values as { 'Column Name' or item_key: value }"),
-      orgId: z.string().optional().describe("Organization ID (defaults to env FUSEBASE_ORG_ID)"),
+      orgId: z.string().optional().describe("Organization ID of the selected profile (defaults to the configured organization)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ entity, databaseId, dashboardId, viewId, values, orgId, profile }) => {
-      const client = getClient(profile);
+    }, async ({ entity, databaseId, dashboardId, viewId, rowUuid, values, orgId, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.addDatabaseRow(entity, { databaseId, dashboardId, viewId, values, orgId });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.addDatabaseRow(entity, { databaseId, dashboardId, viewId, rowUuid, values, orgId });
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -148,14 +161,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       rowId: z.string().describe("Row ID to delete (from get_database_rows)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, rowId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.deleteRow(dashboardId, rowId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -164,67 +173,50 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "batch_put_database_data",
-    "High-throughput batch create and update for database rows and cell values. Supports creating new rows (create_new_row: true) and updating existing rows (create_new_row: false, root_index_value: rowUuid). Values can use column display names or opaque item_keys. To delete a cell value, pass null.",
+    "High-throughput batch create and update for database rows and cell values. Supports creating new rows (create_new_row: true) and updating existing rows (create_new_row: false, root_index_value: rowUuid). Values can use column display names or opaque item_keys. To delete a cell value, pass null. Returns createdRowIds in creation order, including empty rows.",
     {
       dashboardId: z.string().describe("Dashboard (table) ID"),
       viewId: z.string().describe("View ID"),
-      rows: z.array(z.object({
+      rows: z.array(z.strictObject({
         create_new_row: z.boolean().optional().describe("Set true to create a new row (default false)"),
         root_index_value: z.string().optional().describe("Row UUID (required when updating, optional when creating)"),
-        values: z.record(z.string(), z.unknown()).or(z.array(z.object({
-          item_key: z.string(),
-          value: z.unknown(),
+        values: z.record(z.string(), z.unknown()).or(z.array(z.strictObject({
+          item_key: z.string().min(1).describe("Column key from get_database_schema"),
+          value: z.unknown().describe("Cell value, or null to clear"),
         }))).describe("Row values: either { 'Column Name': value } map or [{ item_key, value }] array"),
-      })).describe("Array of row creation/update specifications"),
+      })).min(1).describe("Array of row creation/update specifications"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ dashboardId, viewId, rows, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        let keyByName: Map<string, string> | null = null;
-        const normalizedRows: Array<{
-          create_new_row?: boolean;
-          root_index_value?: string;
-          values: Array<{ item_key: string; value: unknown }>;
-        }> = [];
-
-        for (const r of rows) {
-          if (Array.isArray(r.values)) {
-            normalizedRows.push({
-              create_new_row: r.create_new_row,
-              root_index_value: r.root_index_value,
-              values: r.values,
-            });
-          } else if (typeof r.values === "object" && r.values !== null) {
-            if (!keyByName) {
-              const mapping = await client.resolveColumnKeys(dashboardId, viewId);
-              keyByName = mapping.keyByName;
-            }
-            const itemValues: Array<{ item_key: string; value: unknown }> = [];
-            for (const [k, v] of Object.entries(r.values as Record<string, unknown>)) {
-              const itemKey = keyByName.get(k.toLowerCase()) || k;
-              itemValues.push({ item_key: itemKey, value: v });
-            }
-            normalizedRows.push({
-              create_new_row: r.create_new_row,
-              root_index_value: r.root_index_value,
-              values: itemValues,
-            });
-          } else {
-            normalizedRows.push({
-              create_new_row: r.create_new_row,
-              root_index_value: r.root_index_value,
-              values: [],
-            });
-          }
+        const { columns } = await client.getViewSchema(dashboardId, viewId);
+        const normalizedRows: BatchPutDashboardRow[] = rows.map((row, index) => {
+          if (!row.create_new_row && !row.root_index_value?.trim()) throw new Error(`Row ${index + 1} needs root_index_value for an update.`);
+          const entries = Array.isArray(row.values) ? row.values : Object.entries(row.values).map(([item_key, value]) => ({ item_key, value }));
+          const values = entries.map(({ item_key: key, value }) => {
+            const col = resolveColumn(columns, key);
+            if (!col) throw new Error(`Unknown column "${key}" in row ${index + 1}. Check get_database_schema.`);
+            return { item_key: col.key, value: cellValue(col, value) };
+          });
+          return row.create_new_row
+            ? { ...row, root_index_value: row.root_index_value ?? crypto.randomUUID(), values }
+            : { ...row, values };
+        });
+        validateRows(normalizedRows);
+        const createdRowIds = normalizedRows.flatMap(row => row.create_new_row && row.root_index_value ? [row.root_index_value] : []);
+        try {
+          const result = await client.batchPutDashboardData(dashboardId, viewId, normalizedRows);
+          if (result?.success === false || result?.error) throw new Error(publicErrorMessage(result.message ?? result.error ?? "Batch update was rejected."));
+          return jsonResult({ ...result, success: true, createdRowIds });
+        } catch (error) {
+          if (!createdRowIds.length) throw error;
+          return {
+            ...jsonResult({ success: false, dashboardId, viewId, requestedRowIds: createdRowIds,
+              error: publicErrorMessage(error), recommendation: "Read the requested row IDs before retrying. Some rows may already exist." }),
+            isError: true,
+          };
         }
-
-        const result = await client.batchPutDashboardData(dashboardId, viewId, normalizedRows);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
       } catch (error) {
         return errorResult(error);
       }
@@ -239,15 +231,11 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ alias, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const resolved = await client.resolveDatabaseAlias(alias);
         if (resolved.lookupError) throw new Error(`Couldn't read the database list to resolve '${alias}': ${resolved.lookupError}`);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(resolved, null, 2) },
-          ],
-        };
+        return jsonResponse(resolved, "resolved");
       } catch (error) {
         return errorResult(error);
       }
@@ -264,14 +252,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ relationId, sourceRowUuid, targetRowUuid, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.addRelationRows(relationId, [{ source_index: sourceRowUuid, target_index: targetRowUuid }]);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -283,13 +267,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
     "Remove links between rows in related tables. Pass sourceRowUuid and targetRowUuid to remove one link; pass only one of them to remove every link of that row. At least one row UUID is required unless unlinkAll is true.",
     {
       relationId: z.string().describe("Relation ID"),
-      sourceRowUuid: z.string().optional().describe("Source row UUID to unlink"),
-      targetRowUuid: z.string().optional().describe("Target row UUID to unlink"),
+      sourceRowUuid: z.string().trim().min(1).optional().describe("Source row UUID to unlink"),
+      targetRowUuid: z.string().trim().min(1).optional().describe("Target row UUID to unlink"),
+      confirm: z.boolean().optional().describe("Dashboards token only. Omit to preview, then set true only after explicit user approval. Web sessions execute immediately."),
       unlinkAll: z.boolean().optional().describe("[DESTRUCTIVE] Set true (with no row UUIDs) to remove EVERY link on this relation. Cannot be undone."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ relationId, sourceRowUuid, targetRowUuid, unlinkAll, profile }) => {
-      const client = getClient(profile);
+    async ({ relationId, sourceRowUuid, targetRowUuid, unlinkAll, confirm, profile }) => {
+      const client = await getClient(profile);
       try {
         const hasIds = Boolean(sourceRowUuid || targetRowUuid);
         if (hasIds && unlinkAll) {
@@ -302,13 +287,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
         }
         const result = await client.deleteRelationRows(
           relationId,
-          hasIds ? { source_index: sourceRowUuid, target_index: targetRowUuid } : { unlinkAll: true },
+          { ...(hasIds ? { source_index: sourceRowUuid, target_index: targetRowUuid } : { unlinkAll: true }),
+            ...(confirm !== undefined ? { confirm } : {}) },
         );
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -323,14 +305,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ relationId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.getRelationDetails(relationId, true);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result, "rows");
       } catch (error) {
         return errorResult(error);
       }
@@ -346,13 +324,13 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       rowOrders: z.array(z.object({
         rowUuid: z.string().describe("Row UUID"),
         order: z.number().int().min(1).describe("1-based sort position (sent as sort_order)"),
-      })).describe("Array of row positions"),
-      sectionType: z.string().optional().describe("Section type (default: 'view')"),
+      })).min(1).describe("Array of row positions"),
+      sectionType: z.enum(["view", "item", "section"]).optional().describe("Section type (default: 'view')"),
       sectionKey: z.string().optional().describe("Section key (default: 'view')"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ dashboardId, viewId, rowOrders, sectionType, sectionKey, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.updateDashboardRowOrder(
           dashboardId,
@@ -360,11 +338,7 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
           rowOrders.map((r) => ({ row_uuid: r.rowUuid, sort_order: r.order })),
           { section_type: sectionType, section_key: sectionKey },
         );
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -379,17 +353,13 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       viewId: z.string().describe("View ID"),
       rowId: z.string().describe("Row UUID of the card to move"),
       groupByColumnKey: z.string().describe("Column key of the kanban grouping column"),
-      newValue: z.any().describe("New value for the grouped column (moves card to that group)"),
+      newValue: z.unknown().describe("New value for the grouped column (moves card to that group)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, viewId, rowId, groupByColumnKey, newValue, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.moveKanbanCard(dashboardId, viewId, rowId, groupByColumnKey, newValue);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -398,20 +368,16 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "list_database_relations",
-    "List available relation targets and existing lookups for a dashboard. Returns linked tables/views that can be used for creating relation or lookup columns.",
+    "Discover relations for a dashboard. With a Dashboards token returns existing relations in either direction without row data. Web sessions return available targets and lookups.",
     {
       dashboardId: z.string().describe("Dashboard (table) ID"),
-      viewId: z.string().optional().describe("View ID (helps narrow results)"),
+      viewId: z.string().optional().describe("Optional view filter for web sessions only"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, viewId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.listRelations(dashboardId, viewId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result, "relations");
       } catch (error) {
         return errorResult(error);
       }
@@ -427,18 +393,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       title: z.string().describe("Table title"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ databaseId, dashboardId, title, profile }) => {
-      const parentId = databaseId || dashboardId;
+      const parentId = sameTarget({ databaseId, dashboardId });
       if (!parentId) {
         return errorResult(new Error("Either databaseId or dashboardId must be provided"));
       }
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.createDashboardTable(parentId, title);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return namedResult(result, "table");
       } catch (error) {
         return errorResult(error);
       }
@@ -449,18 +411,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
     "delete_relation",
     "[DESTRUCTIVE] Delete a relation by its ID. This removes the link between two database tables. Use list_database_relations to find relation IDs.",
     {
-      relationId: z.string().describe("Relation ID to delete"),
-      dashboardId: z.string().optional().describe("Dashboard ID (optional)"),
+      relationId: z.string().trim().min(1).describe("Relation ID to delete"),
+      dashboardId: z.string().trim().min(1).optional().describe("If provided, check that the relation connects this dashboard before deleting."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ relationId, profile }) => {
-      const client = getClient(profile);
+    }, async ({ relationId, dashboardId, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.deleteRelation(relationId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.deleteRelation(relationId, dashboardId);
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -469,18 +427,15 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "list_all_databases",
-    "List all databases in the organization via the dashboard-service REST API. Returns database metadata, dashboard (table) UUIDs, and view UUIDs. More comprehensive than list_databases — returns full database objects with nested dashboards.",
+    "List expanded databases and their nested dashboards and views. Dashboard-scoped tokens may see no databases. Use list_dashboards to include standalone tables.",
     {
+      includeLinks: z.boolean().optional().describe("Include up to 10 MCP database detail links when policy permits."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.listAllDatabases();
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result, "databases");
       } catch (error) {
         return errorResult(error);
       }
@@ -495,9 +450,9 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       dashboardId: z.string().optional().describe("Database UUID (alias for databaseId)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ databaseId, dashboardId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        const effectiveId = databaseId || dashboardId;
+        const effectiveId = sameTarget({ databaseId, dashboardId });
         if (!effectiveId) {
           return {
             content: [{ type: "text" as const, text: "Error: Either 'databaseId' or 'dashboardId' must be provided." }],
@@ -505,11 +460,7 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
           };
         }
         const result = await client.getDatabaseDetail(effectiveId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -530,9 +481,9 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       favorite: z.boolean().optional().describe("Toggle favorite status"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ databaseId, dashboardId, title, description, icon, color, isPublic, favorite, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        const effectiveId = databaseId || dashboardId;
+        const effectiveId = sameTarget({ databaseId, dashboardId });
         if (!effectiveId) {
           return {
             content: [{ type: "text" as const, text: "Error: Either 'databaseId' or 'dashboardId' must be provided." }],
@@ -540,11 +491,7 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
           };
         }
         const result = await client.updateDatabase(effectiveId, { title, description, icon, color, isPublic, favorite });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -559,9 +506,9 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       dashboardId: z.string().optional().describe("Database UUID to delete (alias for databaseId)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ databaseId, dashboardId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        const effectiveId = databaseId || dashboardId;
+        const effectiveId = sameTarget({ databaseId, dashboardId });
         if (!effectiveId) {
           return {
             content: [{ type: "text" as const, text: "Error: Either 'databaseId' or 'dashboardId' must be provided." }],
@@ -569,11 +516,7 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
           };
         }
         const result = await client.deleteDatabase(effectiveId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -587,14 +530,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       dashboardId: z.string().describe("Dashboard UUID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.getDashboardDetail(dashboardId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -608,14 +547,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       dashboardId: z.string().describe("Dashboard UUID to delete"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.deleteDashboard(dashboardId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -624,40 +559,15 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "update_view",
-    "Update a custom view's name, filters, sorts, or hidden columns. Use get_dashboard_detail to find available views. Uses PUT (PATCH is not supported).",
+    "Update optional filters or the saved sort for a view. A web session can also rename a view or set hidden columns. Verify each part of a combined update before retrying.",
     {
-      dashboardId: z.string().describe("Dashboard UUID containing the view"),
-      viewId: z.string().describe("View UUID to update"),
-      name: z.string().optional().describe("New view name"),
-      filters: z.array(z.object({
-        column: z.string().describe("Column name to filter on"),
-        op: z.string().describe("Filter operator (e.g. 'contains', 'equals', 'gt', 'lt')"),
-        value: z.unknown().describe("Filter value"),
-      })).optional().describe("Array of filter conditions"),
-      sorts: z.array(z.object({
-        column: z.string().describe("Column name to sort by"),
-        direction: z.enum(["asc", "desc"]).describe("Sort direction"),
-      })).optional().describe("Array of sort specifications"),
-      hidden_columns: z.array(z.string()).optional().describe("Array of column names to hide in this view"),
+      dashboardId: z.string().trim().min(1).describe("Dashboard UUID containing the view"),
+      viewId: z.string().trim().min(1).describe("View UUID to update"),
+      ...viewFields,
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ dashboardId, viewId, name, filters, sorts, hidden_columns, profile }) => {
-      const client = getClient(profile);
-      try {
-        const updates: Record<string, unknown> = {};
-        if (name !== undefined) updates.name = name;
-        if (filters !== undefined) updates.filters = filters;
-        if (sorts !== undefined) updates.sorts = sorts;
-        if (hidden_columns !== undefined) updates.hidden_columns = hidden_columns;
-        const result = await client.updateView(dashboardId, viewId, updates as any);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
+    }, async ({ dashboardId, viewId, profile, ...updates }) =>
+      jsonResponse(await (await getClient(profile)).updateView(dashboardId, viewId, updates)),
   );
 
   registerAnnotatedTool(server,
@@ -669,14 +579,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       representationType: z.enum(["table", "kanban", "board", "calendar", "timeline", "gallery", "list", "grid"]).describe("Display mode"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, viewId, representationType, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.setViewRepresentation(dashboardId, viewId, representationType);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -694,9 +600,9 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       title: z.string().optional().describe("Title for the copy (default: FuseBase's own copy name)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ sourceDbId, databaseId, dashboardId, copyData, title, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        const effectiveId = sourceDbId || databaseId || dashboardId;
+        const effectiveId = sameTarget({ sourceDbId, databaseId, dashboardId });
         if (!effectiveId) {
           return {
             content: [{ type: "text" as const, text: "Error: Either 'sourceDbId' or 'databaseId' must be provided." }],
@@ -704,19 +610,22 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
           };
         }
         const result = await client.duplicateDatabase(effectiveId, { copyData });
-        const newDbId = (result as any)?.data?.global_id || (result as any)?.global_id;
+        const newDbId = createdId(result.data) ?? createdId(result);
+        if (result.success === false || !newDbId) throw new Error("Database duplication was not confirmed. Check list_databases before retrying.");
         // The copy endpoint takes no title, so rename the copy afterwards.
         let renamed: string | undefined;
         if (title) {
-          if (!newDbId) throw new Error("Database was duplicated, but its id is missing from the response, so it couldn't be renamed");
-          await client.updateDatabase(newDbId, { title });
+          try {
+            await client.updateDatabase(newDbId, { title });
+          } catch (error) {
+            return {
+              ...jsonResult({ databaseId: newDbId, duplicated: true, renamed: false, error: publicErrorMessage(error) }),
+              isError: true,
+            };
+          }
           renamed = title;
         }
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify({ ...result, databaseId: newDbId, ...(renamed ? { title: renamed } : {}) }, null, 2) },
-          ],
-        };
+        return jsonResponse({ ...result, databaseId: newDbId, ...(renamed ? { title: renamed } : {}) });
       } catch (error) {
         return errorResult(error);
       }
@@ -733,24 +642,30 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       groupByColumnKey: z.string().optional().describe("Column key to group a kanban/board view by"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, name, representationType, groupByColumnKey, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
+        if (groupByColumnKey && representationType && representationType !== "kanban" && representationType !== "board") {
+          throw new Error("groupByColumnKey is only supported for kanban or board views.");
+        }
         const result = await client.createView(dashboardId, name);
-        const viewId = (result as any)?.data?.global_id || (result as any)?.global_id;
+        if (result.success === false) throw new Error("View creation failed. " + result.message);
+        const viewId = result.data?.global_id;
+        if (!viewId) throw new Error("View creation returned no ID. Check get_dashboard_detail before retrying.");
         if ((representationType && representationType !== "table") || groupByColumnKey) {
-          if (!viewId) throw new Error("View was created, but its id is missing from the response, so its display mode couldn't be set");
-          if (groupByColumnKey) {
-            const mode = representationType === "board" ? "board" : "kanban";
-            await client.setViewGrouping(dashboardId, viewId, groupByColumnKey, mode);
-          } else {
-            await client.setViewRepresentation(dashboardId, viewId, representationType as any);
+          try {
+            const configured = groupByColumnKey
+              ? await client.setViewGrouping(dashboardId, viewId, groupByColumnKey, representationType === "board" ? "board" : "kanban")
+              : await client.setViewRepresentation(dashboardId, viewId, representationType ?? "table");
+            if (configured.success === false) throw new Error(configured.message);
+          } catch (error) {
+            return {
+              ...jsonResult({ viewId, dashboardId, created: true, configured: false, error: publicErrorMessage(error),
+                recovery: "View created. Check its display settings and retry only the configuration step." }),
+              isError: true,
+            };
           }
         }
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify({ ...result, viewId, representationType: representationType ?? "table", ...(groupByColumnKey ? { groupByColumnKey } : {}) }, null, 2) },
-          ],
-        };
+        return jsonResult({ ...result, viewId, representationType: representationType ?? (groupByColumnKey ? "kanban" : "table"), ...(groupByColumnKey ? { groupByColumnKey } : {}) });
       } catch (error) {
         return errorResult(error);
       }
@@ -765,14 +680,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       viewId: z.string().describe("View UUID to delete"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, viewId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.deleteView(dashboardId, viewId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -781,21 +692,18 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "export_csv",
-    "Export a database view as CSV text. Returns the raw CSV content. Supports 5 delimiter options: comma, semicolon, pipe, tab, or caret. Use get_dashboard_detail to find dashboard and view UUIDs.",
+    "Export a database view as raw CSV. For large exports set maxLength and continue with nextOffset as offset plus contentHash. Join the first text blocks before parsing CSV.",
     {
       dashboardId: z.string().describe("Dashboard UUID"),
       viewId: z.string().describe("View UUID"),
+      ...windowFields,
       delimiter: z.enum([",", ";", "|", "\t", "^"]).optional().describe("CSV delimiter (default comma)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ dashboardId, viewId, delimiter, profile }) => {
-      const client = getClient(profile);
+    }, async ({ dashboardId, viewId, delimiter, profile, ...window }) => {
+      const client = await getClient(profile);
       try {
         const result = await client.exportCSV(dashboardId, viewId, delimiter);
-        return {
-          content: [
-            { type: "text" as const, text: result.csv },
-          ],
-        };
+        return textWindow(result.csv, window, { dashboardId, viewId, format: "csv", delimiter: delimiter ?? "," });
       } catch (error) {
         return errorResult(error);
       }
@@ -812,19 +720,16 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       name: z.string().optional().describe("Name for the new view (defaults to 'Copy of View')"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, sourceViewId, viewId, name, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
-        const targetViewId = sourceViewId || viewId;
+        const targetViewId = sameTarget({ sourceViewId, viewId });
         if (!targetViewId) {
           return errorResult(new Error("Either sourceViewId or viewId must be provided"));
         }
         const result = await client.duplicateView(dashboardId, targetViewId, name);
-        const duplicatedViewId = (result as any)?.data?.global_id || (result as any)?.global_id;
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify({ ...result, viewId: duplicatedViewId }, null, 2) },
-          ],
-        };
+        const duplicatedViewId = createdId(result.data) ?? createdId(result);
+        if (result.success === false || !duplicatedViewId) throw new Error("View duplication was not confirmed. Check get_dashboard_detail before retrying.");
+        return jsonResponse({ ...result, viewId: duplicatedViewId });
       } catch (error) {
         return errorResult(error);
       }
@@ -833,28 +738,32 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "import_csv",
-    "Import CSV data into an existing database table/view. Provide the CSV content, the database ID, dashboard (table) ID, and the view ID. The server will import the rows into the database. Column mapping is auto-generated from CSV headers (all imported as 'Single line text').",
+    "Import CSV into a dashboard view. Provide databaseId or let the server look up its parent. Quoted headers and embedded delimiters are supported. Maps up to 16,384 columns to single-line text by default.",
     {
       csvContent: z.string().optional().describe("CSV content as a string"),
       csv: z.string().optional().describe("CSV content as a string (alias for csvContent)"),
-      databaseId: z.string().optional().describe("Database ID"),
-      dashboardId: z.string().describe("Dashboard (table) ID to import into"),
-      viewId: z.string().describe("View ID to import into"),
+      databaseId: z.string().trim().min(1).optional().describe("Parent database ID. Omit to look it up from the dashboard."),
+      dashboardId: z.string().trim().min(1).describe("Dashboard (table) ID to import into"),
+      viewId: z.string().trim().min(1).describe("View ID to import into"),
+      mapping: z.array(z.strictObject({
+        index: z.number().int().nonnegative(),
+        type: z.string().trim().min(1),
+        edit_type: z.string().trim().min(1),
+      })).min(1).optional().describe("Optional column mappings using zero-based CSV indexes, type and edit_type from the dashboard schema"),
       delimiter: z.enum([",", ";", "|", "\t", "^"]).optional().describe("CSV delimiter (default comma)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ csvContent, csv, databaseId, dashboardId, viewId, delimiter, profile }) => {
-      const client = getClient(profile);
+    }, async ({ csvContent, csv, databaseId, dashboardId, viewId, delimiter, mapping, profile }) => {
       try {
-        const content = csvContent || csv;
+        if (csvContent !== undefined && csv !== undefined && csvContent !== csv) {
+          return errorResult("csvContent and csv disagree. Supply one input.");
+        }
+        const content = csvContent ?? csv;
         if (!content) {
           return errorResult(new Error("Either csvContent or csv must be provided"));
         }
-        const result = await client.importCSV(content, databaseId || "", dashboardId, viewId, { delimiter });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const client = await getClient(profile);
+        const result = await client.importCSV(content, databaseId || "", dashboardId, viewId, { delimiter, mapping });
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -871,14 +780,10 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       representationType: z.enum(["kanban", "board"]).optional().describe("Representation type (default: kanban)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     }, async ({ dashboardId, viewId, groupByColumnKey, representationType, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.setViewGrouping(dashboardId, viewId, groupByColumnKey, representationType || "kanban");
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -892,17 +797,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       dashboardId: z.string().describe("Dashboard (table) ID"),
       viewId: z.string().describe("View ID"),
       columnKey: z.string().describe("Column key to resize"),
-      width: z.number().describe("Width in pixels (e.g. 200, 350, 500)"),
+      width: z.number().int().positive().describe("Width in pixels (e.g. 200, 350, 500)"),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ dashboardId, viewId, columnKey, width, profile }) => {
-      const client = getClient(profile);
+    }, async ({ dashboardId, viewId, columnKey, width, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.setColumnWidth(dashboardId, viewId, columnKey, width);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.setColumnWidth(dashboardId, viewId, columnKey, width, expectedSchemaHash);
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -917,16 +819,13 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       viewId: z.string().describe("View ID"),
       columnKey: z.string().describe("The column key to rename (8-char opaque string)"),
       newName: z.string().describe("New name for the column"),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ dashboardId, viewId, columnKey, newName, profile }) => {
-      const client = getClient(profile);
+    }, async ({ dashboardId, viewId, columnKey, newName, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.renameColumn(dashboardId, viewId, columnKey, newName);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.renameColumn(dashboardId, viewId, columnKey, newName, expectedSchemaHash);
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -939,17 +838,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
     {
       dashboardId: z.string().describe("Dashboard (table) ID"),
       viewId: z.string().describe("View ID"),
-      orderedKeys: z.array(z.string()).describe("Column keys in desired order"),
+      orderedKeys: z.array(z.string().min(1)).min(1).describe("Column keys in desired order"),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
-    }, async ({ dashboardId, viewId, orderedKeys, profile }) => {
-      const client = getClient(profile);
+    }, async ({ dashboardId, viewId, orderedKeys, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.reorderColumns(dashboardId, viewId, orderedKeys);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.reorderColumns(dashboardId, viewId, orderedKeys, expectedSchemaHash);
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -964,18 +860,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       viewId: z.string().describe("View ID"),
       rowUuid: z.string().describe("Row UUID (from get_database_rows or get_database_data response)"),
       columnKey: z.string().describe("Column key — the short opaque ID for the column (e.g. 'eoZSNDPy'), found in schema returned by get_database_rows"),
-      value: z.any().describe("New cell value (string, number, boolean, array, or object depending on column type)"),
+      value: z.unknown().describe("New cell value (string, number, boolean, array, or object depending on column type)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ dashboardId, viewId, rowUuid, columnKey, value, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.updateDatabaseCell(dashboardId, viewId, rowUuid, columnKey, value);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -984,45 +876,38 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
 
   registerAnnotatedTool(server,
     "get_database_rows",
-    "Get rows from a database view in a structured format optimised for agent use. Each row includes: rowUuid (needed for update_database_cell), cells (raw column key → value map), and namedCells (human-readable column name → value map). Wraps get_database_data with friendly field names and schema reflection.",
+    "Get rows with rowUuid, cells by key and optional namedCells. Use rowIds, columnKeys, filters and sort for a smaller response. Follow nextPage until null.",
     {
-      dashboardId: z.string().describe("Dashboard (table) ID"),
-      viewId: z.string().describe("View ID"),
-      page: z.number().optional().describe("Page number (default 1)"),
-      limit: z.number().optional().describe("Rows per page (default 50)"),
-      resolveNames: z.boolean().optional().describe("Whether to resolve opaque column keys to display names in namedCells (default: true)"),
+      dashboardId: z.string().trim().min(1).describe("Dashboard (table) ID"),
+      viewId: z.string().trim().min(1).describe("View ID"),
+      ...dataFields,
+      includeLinks: z.boolean().optional().describe("Include up to 10 MCP row links. Opening a link reads the entire row in this view, regardless of the original column selection."),
+      resolveNames: z.boolean().optional().describe("Resolve keys to display names when possible. Set false to skip the schema lookup."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ dashboardId, viewId, page, limit, resolveNames, profile }) => {
-      const client = getClient(profile);
-      try {
-        const result = await client.getDatabaseRows(dashboardId, viewId, { page, limit, resolveNames });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return errorResult(error);
-      }
-    },
+    async ({ dashboardId, viewId, profile, includeLinks: _links, ...query }) =>
+      jsonResult(await (await getClient(profile)).getDatabaseRows(dashboardId, viewId, query)),
   );
 
   registerAnnotatedTool(server,
     "get_database_schema",
-    "Get the column schema for a database view. Returns an array of column definitions with key (opaque 8-char ID, needed for update_database_cell), name (human-readable), type (string, number, date, label, checkbox, etc.), and edit settings. Use this to understand a database's structure before reading or writing cells.",
+    "Get view columns and their keys. Structured results include schemaHash for guarded edits. Set includeHash=true to return the hash and columns together in text too.",
     {
       dashboardId: z.string().describe("Dashboard (table) ID"),
       viewId: z.string().describe("View ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
+      includeHash: z.boolean().default(false).describe("Include schemaHash in the text response. By default the text contains only the columns array."),
     },
-    async ({ dashboardId, viewId, profile }) => {
-      const client = getClient(profile);
+    async ({ dashboardId, viewId, includeHash, profile }) => {
+      const client = await getClient(profile);
       try {
         const result = await client.getViewSchema(dashboardId, viewId);
+        const structuredContent = { columns: result.columns, schemaHash: result.schemaHash, filters: result.filters };
+        if (includeHash) return jsonResult(structuredContent);
         return {
+          structuredContent,
           content: [
-            { type: "text" as const, text: JSON.stringify(result.columns, null, 2) },
+            { type: "text" as const, text: JSON.stringify(result.columns) },
           ],
         };
       } catch (error) {
@@ -1045,18 +930,15 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       })).optional().describe("Custom label options (only for label/status/select type). Defaults to Option 1/2/3."),
       multiSelect: z.boolean().optional().describe("Allow multiple selections (for label/status/select and user/assignee types). Defaults to false."),
       description: z.string().optional().describe("Column description (defaults to 'A custom {type} field')"),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ dashboardId, viewId, name, columnType, labels, multiSelect, description, profile }) => {
-      const client = getClient(profile);
+    async ({ dashboardId, viewId, name, columnType, labels, multiSelect, description, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result: any = await client.addDatabaseColumn(dashboardId, viewId, name, columnType, { labels, multiSelect, description });
+        const result = await client.addDatabaseColumn(dashboardId, viewId, name, columnType, { labels, multiSelect, description, expectedSchemaHash });
         const columnKey = result?.column?.key;
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify({ columnKey, key: columnKey, ...result }, null, 2) },
-          ],
-        };
+        return jsonResponse({ columnKey, key: columnKey, ...result });
       } catch (error) {
         return errorResult(error);
       }
@@ -1070,17 +952,14 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       dashboardId: z.string().describe("Dashboard (table) ID"),
       viewId: z.string().describe("View ID"),
       columnKey: z.string().describe("Column key to delete (8-char opaque ID from get_database_schema)"),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ dashboardId, viewId, columnKey, profile }) => {
-      const client = getClient(profile);
+    async ({ dashboardId, viewId, columnKey, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.deleteDatabaseColumn(dashboardId, viewId, columnKey);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.deleteDatabaseColumn(dashboardId, viewId, columnKey, expectedSchemaHash);
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -1097,18 +976,15 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       targetDashboardId: z.string().describe("Target dashboard (table) ID to link to"),
       targetViewId: z.string().describe("Target view ID to link to"),
       relationType: z.enum(["many_to_many", "one_to_many", "many_to_one"]).optional().describe("Relation type. Defaults to many_to_many."),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ dashboardId, viewId, name, targetDashboardId, targetViewId, relationType, profile }) => {
-      const client = getClient(profile);
+    async ({ dashboardId, viewId, name, targetDashboardId, targetViewId, relationType, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result: any = await client.addRelationColumn(dashboardId, viewId, name, targetDashboardId, targetViewId, { relationType: relationType as any });
+        const result = await client.addRelationColumn(dashboardId, viewId, name, targetDashboardId, targetViewId, { relationType, expectedSchemaHash });
         const columnKey = result?.column?.key;
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify({ columnKey, key: columnKey, ...result }, null, 2) },
-          ],
-        };
+        return jsonResponse({ columnKey, key: columnKey, ...result });
       } catch (error) {
         return errorResult(error);
       }
@@ -1124,18 +1000,15 @@ export function registerDatabaseDataTools(server: McpServer, getClient: (profile
       name: z.string().describe("Column name (e.g. 'Project Name', 'Task Status')"),
       relationColumnKey: z.string().describe("Key of the existing relation column to look through (8-char ID from get_database_schema)"),
       lookupFieldKey: z.string().optional().describe("Key of the field in the related table to display. If omitted, defaults to the first text column (usually Name)."),
+      expectedSchemaHash,
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ dashboardId, viewId, name, relationColumnKey, lookupFieldKey, profile }) => {
-      const client = getClient(profile);
+    async ({ dashboardId, viewId, name, relationColumnKey, lookupFieldKey, expectedSchemaHash, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result: any = await client.addLookupColumn(dashboardId, viewId, name, relationColumnKey, lookupFieldKey);
+        const result = await client.addLookupColumn(dashboardId, viewId, name, relationColumnKey, lookupFieldKey, expectedSchemaHash);
         const columnKey = result?.column?.key;
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify({ columnKey, key: columnKey, ...result }, null, 2) },
-          ],
-        };
+        return jsonResponse({ columnKey, key: columnKey, ...result });
       } catch (error) {
         return errorResult(error);
       }

@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, jsonResponse, namedResult } from "./helpers.js";
 
-export function registerFusebaseWorkFirecrawlN8nIntegrationsTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerFusebaseWorkFirecrawlN8nIntegrationsTools(server: McpServer, getClient: ClientProvider): void {
   // === FuseBase Work, Firecrawl & n8n Integrations ===
 
   registerAnnotatedTool(server,
@@ -18,14 +18,10 @@ export function registerFusebaseWorkFirecrawlN8nIntegrationsTools(server: McpSer
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, agentId, prompt, threadId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.runAiAgentTask(agentId, prompt, { workspaceId, threadId });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -44,14 +40,10 @@ export function registerFusebaseWorkFirecrawlN8nIntegrationsTools(server: McpSer
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ workspaceId, url, agentId, formats, prompt, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.scrapeUrlViaFirecrawl(url, { workspaceId, agentId, formats, prompt });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -67,14 +59,10 @@ export function registerFusebaseWorkFirecrawlN8nIntegrationsTools(server: McpSer
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ flowId, payload, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.triggerN8nFlow(flowId, payload);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return namedResult(result, "trigger");
       } catch (error) {
         return errorResult(error);
       }

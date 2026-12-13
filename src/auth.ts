@@ -1,27 +1,14 @@
 #!/usr/bin/env node
 
-/**
- * Fusebase Auth Script
- *
- * Uses Playwright with a persistent browser context to capture session cookies.
- * On first run, opens the login page for the user to authenticate.
- * On subsequent runs, reuses the stored session (no login needed).
- *
- * Usage:
- *   npx tsx scripts/auth.ts                      # interactive (opens browser)
- *   npx tsx scripts/auth.ts --headless            # headless (reuses stored session)
- *   npx tsx scripts/auth.ts --host myorg.nimbusweb.me
- *
- * Can also be imported as a module:
- *   import { refreshCookies } from "./scripts/auth.js";
- *   const cookieString = await refreshCookies({ host: "yourorg.nimbusweb.me" });
- */
-
+/** Local, interactive setup. Importing this module does not start a login. */
 import { chromium, type Cookie } from "playwright";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { pathToFileURL } from "node:url";
+import { existsSync, realpathSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { publicErrorMessage } from "./error-redaction.js";
+import { assertTenantHost, normalizeProfile, loadEnvironment, hasAnyToken, type TokenConfig } from "./config.js";
+import { getDataDir, isEncryptedCookieFresh, loadCredentialStore, saveEncryptedCookie, saveEncryptedToken } from "./crypto.js";
 
 // ─── Config ─────────────────────────────────────────────────────
 
@@ -36,10 +23,6 @@ export interface AuthConfig {
   proxy?: { server: string; username: string; password: string }; // SOCKS5 proxy
 }
 
-function getCryptoUrl(module = "crypto.js"): string {
-  return new URL(`./${module}`, import.meta.url).href;
-}
-
 // ─── Core ───────────────────────────────────────────────────────
 
 export async function refreshCookies(config: AuthConfig): Promise<string> {
@@ -47,13 +30,14 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
     host,
     headless = false,
     timeout = 120_000,
-    profile,
   } = config;
+  const profile = normalizeProfile(config.profile);
+  assertTenantHost(host);
 
   // Persistent browser profile (keeps the FuseBase login): data/browser-profiles/<profile>.
   const userDataDir =
     config.userDataDir ??
-    path.resolve(process.env.FUSEBASE_DATA_DIR || path.join(__dirname, "..", "data"), "browser-profiles", profile || "default");
+    path.resolve(getDataDir(), "browser-profiles", profile || "default");
 
   const baseUrl = `https://${host}`;
   const MAX_ATTEMPTS = 3;
@@ -67,16 +51,8 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
       }
 
       console.error(`[auth] Launching browser (headless=${headless})...`);
-      console.error(`[auth] Profile: ${userDataDir}`);
-      if (config.proxy) {
-        console.error(`[auth] Proxy: ${config.proxy.server}`);
-      }
-
-      const launchArgs = ["--disable-blink-features=AutomationControlled"];
-
       const context = await chromium.launchPersistentContext(userDataDir, {
         headless,
-        args: launchArgs,
         viewport: { width: 1280, height: 800 },
         // Playwright's proxy option (unlike --proxy-server) carries the relay credentials.
         ...(config.proxy ? { proxy: config.proxy } : {}),
@@ -94,7 +70,6 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
         await page.waitForTimeout(2000);
 
         const currentUrl = page.url();
-        console.error(`[auth] Current URL: ${currentUrl}`);
 
         if (currentUrl.includes("/auth")) {
           if (config.autoCredentials) {
@@ -117,14 +92,6 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
 
             console.error("[auth] Credentials submitted — waiting for redirect...");
 
-            // Debug: wait a moment then check what happened
-            await page.waitForTimeout(5000);
-            console.error(`[auth] URL after submit: ${page.url()}`);
-
-            // Take diagnostic screenshot
-            const screenshotPath = path.resolve(import.meta.dirname ?? ".", "..", "data", "auth-debug.png");
-            await page.screenshot({ path: screenshotPath, fullPage: true });
-            console.error(`[auth] Screenshot saved: ${screenshotPath}`);
           } else {
             // Manual login
             console.error("[auth] Login required — waiting for user to authenticate...");
@@ -163,9 +130,6 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
           expires: c.expires,
         }));
 
-        // Dynamic import to avoid circular deps (scripts/ → src/)
-        const cryptoUrl = getCryptoUrl();
-        const { saveEncryptedCookie } = await import(cryptoUrl);
         saveEncryptedCookie(
           cookieString,
           {
@@ -182,7 +146,7 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
         await context.close();
       }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = publicErrorMessage(error);
       console.error(`[auth] Attempt ${attempt}/${MAX_ATTEMPTS} failed: ${msg}`);
 
       if (attempt === MAX_ATTEMPTS) {
@@ -203,8 +167,6 @@ export async function refreshCookies(config: AuthConfig): Promise<string> {
  */
 export async function isCookieFresh(profile?: string): Promise<boolean> {
   try {
-    const cryptoUrl = getCryptoUrl();
-    const { isEncryptedCookieFresh } = await import(cryptoUrl);
     return isEncryptedCookieFresh(profile);
   } catch {
     return false;
@@ -213,70 +175,78 @@ export async function isCookieFresh(profile?: string): Promise<boolean> {
 
 // ─── CLI Entry Point ────────────────────────────────────────────
 
-export async function main() {
-  if (process.argv.includes("--help")) { console.log("fusebase-auth [--profile=name] [--host=tenant] [--headless]: authenticate the selected profile; browser installation is explicit."); return; }
-  // Load .env, the 1Password Environment and op:// references (e.g. FUSEBASE_SECRET_KEY),
-  // so files saved here are encrypted with the same key the server uses.
-  const { loadEnvironment } = await import(getCryptoUrl("config.js"));
-  await loadEnvironment();
+const help = `fusebase-auth [--profile NAME] [--host TENANT] [--headless] [--no-proxy]
+fusebase-auth --from-env [--profile NAME]
 
-  const args = process.argv.slice(2);
+  --from-env     Verify and save configured FuseBase tokens in the selected profile.
+                 Reads FUSEBASE_GATE_TOKEN, FUSEBASE_DASHBOARDS_TOKEN or FUSEBASE_TOKEN.
+  --host         Web login host, without https:// or a path. Defaults to FUSEBASE_HOST.
+  --headless     Use an existing browser profile without opening a visible window.
+  --auto         Use stored login credentials for a named profile.
+  --no-proxy     Skip the configured local relay.
 
-  // Parse --key=value or --key value
-  function getArg(name: string): string | undefined {
-    const eqArg = args.find((a: string) => a.startsWith(`${name}=`));
-    if (eqArg) return eqArg.split("=")[1];
-    const idx = args.indexOf(name);
-    return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
+Run npm run setup:browser in a checkout before the first web login.
+Successful logins save to FUSEBASE_DATA_DIR or the package's data directory.
+Secrets are never printed. Prefer --from-env to passing tokens on the command line.`;
+
+export function parseAuthArgs(args: string[]) {
+  let flags;
+  try {
+    flags = parseArgs({ args, strict: true, allowPositionals: false, options: {
+      help: { type: "boolean", short: "h" },
+      profile: { type: "string" }, host: { type: "string" },
+      auto: { type: "boolean" }, headless: { type: "boolean" }, "no-proxy": { type: "boolean" },
+      "from-env": { type: "boolean" },
+      token: { type: "string" }, "gate-token": { type: "string" }, "dashboards-token": { type: "string" },
+    } }).values;
+  } catch {
+    throw new Error("Unknown option or missing value. Run fusebase-auth --help.");
   }
+  const explicit = [flags.token, flags["gate-token"], flags["dashboards-token"]].filter(value => value !== undefined);
+  if (explicit.some(value => !value.trim())) throw new Error("Token values cannot be empty.");
+  if (flags["from-env"] && explicit.length) throw new Error("Use --from-env or explicit tokens on their own.");
+  if ((explicit.length || flags["from-env"]) && (flags.auto || flags.headless || flags["no-proxy"])) {
+    throw new Error("Token options cannot be combined with browser options.");
+  }
+  if (flags.profile === "") throw new Error("Missing profile name.");
+  if (flags.host !== undefined) assertTenantHost(flags.host);
+  return flags;
+}
 
-  const autoMode = args.includes("--auto");
-  const noProxy = args.includes("--no-proxy");
-  const headless = autoMode || args.includes("--headless");
+export async function verifyProfileTokens(tokens: TokenConfig, tenant: { host?: string; orgId?: string }) {
+  if (!hasAnyToken(tokens)) throw new Error("No FuseBase tokens found. Configure a Gate, Dashboards or unified token.");
+  const { FusebaseGateBridge } = await import("./gate-bridge.js");
+  const bridge = new FusebaseGateBridge({ ...tokens, useEnvironment: false });
+  const targets = (["gate", "dashboards"] as const).filter(t => t === "gate" ? bridge.hasGate : bridge.hasDashboards);
+  const identities = await Promise.all(targets.map(target => bridge.getIdentity(target)));
+  const orgId = tenant.orgId || identities.find(identity => identity.orgId)?.orgId;
+  if (!orgId || identities.some(identity => !identity.orgId || identity.orgId !== orgId)) {
+    throw new Error("All configured tokens must identify the same FuseBase organization.");
+  }
+  const host = tenant.host || identities.find(identity => identity.orgDomain)?.orgDomain;
+  if (host) assertTenantHost(host);
+  return { ...tokens, host, orgId };
+}
 
-  let host = getArg("--host") || process.env.FUSEBASE_HOST || "";
-  const profile = getArg("--profile");
-  const token = getArg("--token");
-  const gateToken = getArg("--gate-token");
-  const dashboardsToken = getArg("--dashboards-token");
-
-  // Load credential store — use URL href for ESM compatibility on Windows
-  const cryptoUrl = getCryptoUrl();
-
-  // Direct Token Authentication Mode
-  if (token || gateToken || dashboardsToken) {
-    const bridgeUrl = new URL("../src/gate-bridge.js", import.meta.url).href;
-    const { FusebaseGateBridge } = await import(bridgeUrl);
-    const bridge = new FusebaseGateBridge({
-      token,
-      gateToken,
-      dashboardsToken,
-    });
-
-    console.error("[auth] Connecting to FuseBase Gate & Dashboards via token...");
-    try {
-      const identity = await bridge.init();
-      console.error(`[auth] ✅ Token verified successfully!`);
-      console.error(`[auth] Organization: ${identity.orgId}`);
-      console.error(`[auth] Domain:       ${identity.orgDomain || "cloud"}`);
-      console.error(`[auth] User ID:      ${identity.userId || "unknown"}`);
-      console.error(`[auth] Permissions:  ${identity.permissions.length} operations granted`);
-
-      const { saveEncryptedToken } = await import(cryptoUrl);
-      saveEncryptedToken({
-        token,
-        gateToken,
-        dashboardsToken,
-        orgId: identity.orgId,
-        host: identity.orgDomain,
-      }, profile);
-
-      console.log(`AUTHENTICATED_TOKEN: ${identity.orgId} (${identity.orgDomain || "cloud"})`);
-      process.exit(0);
-    } catch (err: any) {
-      console.error(`[auth] ❌ Token verification failed: ${err.message}`);
-      process.exit(1);
-    }
+export async function main(args = process.argv.slice(2)) {
+  const flags = parseAuthArgs(args);
+  if (flags.help) { console.log(help); return; }
+  await loadEnvironment();
+  const profile = normalizeProfile(flags.profile ?? process.env.FUSEBASE_PROFILE);
+  const autoMode = Boolean(flags.auto);
+  const noProxy = Boolean(flags["no-proxy"]);
+  const headless = autoMode || Boolean(flags.headless);
+  let host = flags.host || process.env.FUSEBASE_HOST || "";
+  const tokens = flags["from-env"] ? {
+    token: process.env.FUSEBASE_TOKEN,
+    gateToken: process.env.FUSEBASE_GATE_TOKEN || process.env.GATE_MCP_TOKEN,
+    dashboardsToken: process.env.FUSEBASE_DASHBOARDS_TOKEN || process.env.DASHBOARDS_MCP_TOKEN,
+  } : { token: flags.token, gateToken: flags["gate-token"], dashboardsToken: flags["dashboards-token"] };
+  if (flags["from-env"] || hasAnyToken(tokens)) {
+    const verified = await verifyProfileTokens(tokens, { host, orgId: process.env.FUSEBASE_ORG_ID });
+    saveEncryptedToken(verified, profile);
+    console.log(`AUTHENTICATED_TOKEN: ${verified.orgId} (${verified.host || "cloud"})`);
+    return;
   }
 
   let autoCredentials: { email: string; password: string } | undefined;
@@ -284,7 +254,6 @@ export async function main() {
   let relayStop: (() => void) | undefined;
 
   if (autoMode || !noProxy) {
-    const { loadCredentialStore } = await import(cryptoUrl);
     const store = loadCredentialStore();
 
     // Use stored host if not set via CLI/env
@@ -293,23 +262,16 @@ export async function main() {
     }
 
     if (autoMode) {
-      if (!profile) {
-        console.error("[auth] --auto requires --profile. Example: --auto --profile=agent-pm");
-        process.exit(1);
+      if (!profile) throw new Error("--auto requires a named --profile.");
+      if (!store?.credentials || !Object.hasOwn(store.credentials, profile)) {
+        throw new Error(`No credentials configured for profile '${profile}'.`);
       }
-      if (!store?.credentials?.[profile!]) {
-        console.error(`[auth] No credentials found for profile '${profile}'.`);
-        console.error("[auth] Run 'node scripts/setup-credentials.mjs' first.");
-        process.exit(1);
-      }
-      autoCredentials = store.credentials[profile!]!;
-      console.error(`[auth] Auto-login mode for ${profile} (${autoCredentials!.email})`);
+      autoCredentials = store.credentials[profile];
     }
 
     // Start local proxy relay if proxy config exists
     if (!noProxy && store?.proxy) {
-      const relayUrl = new URL("../src/proxy-relay.js", import.meta.url).href;
-      const { startProxyRelay } = await import(relayUrl);
+      const { startProxyRelay } = await import("./proxy-relay.js");
       const relay = await startProxyRelay(store.proxy);
       relayStop = relay.stop;
       // Give Chromium the local relay and its per-process credentials
@@ -322,24 +284,21 @@ export async function main() {
   }
 
   try {
-    const cookie = await refreshCookies({ host, headless, profile, autoCredentials, proxy: proxyForBrowser });
-    console.error(`[auth] Success! Cookie string length: ${cookie.length}`);
-    // Output cookie to stdout for piping
-    console.log(cookie);
-  } catch (error) {
-    console.error(
-      "[auth] Failed:",
-      error instanceof Error ? error.message : error,
-    );
-    process.exit(1);
+    if (!host) throw new Error("Set FUSEBASE_HOST or supply --host with the tenant hostname before web login.");
+    await refreshCookies({ host, headless, profile, autoCredentials, proxy: proxyForBrowser });
+    console.log(`AUTHENTICATED: ${profile || "default"}`);
   } finally {
     // Always stop the relay
     if (relayStop) relayStop();
   }
 }
 
-// Importing this module from the server must not start a second CLI login or
-// write a cookie to the MCP transport. Only direct CLI invocation runs main.
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  void main();
+export async function runAuth() {
+  try { await main(); } catch (error) {
+    console.error("[auth] " + publicErrorMessage(error));
+    process.exitCode = 1;
+  }
 }
+
+// npm links executables via symlinks on Unix. Resolve the CLI path before comparing it.
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) void runAuth();

@@ -11,12 +11,13 @@
  *   --sync-nlm <id>      Add guide URLs as sources to the specified NotebookLM notebook
  */
 
-import { createHash } from 'node:crypto';
-import { execSync } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, readFile, lstat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { guideFlags, guideHelp, guideHash, downloadArticle } from './guide-download.js';
+import { publicErrorMessage } from './error-redaction.js';
+import { atomicWrite } from './runtime-data.js';
 import * as cheerio from 'cheerio';
 import TurndownService from 'turndown';
 import { guidesDir } from './guide-loader.js';
@@ -26,15 +27,10 @@ import { parseGuideUrl } from './guide-url.js';
 // Config
 // ---------------------------------------------------------------------------
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 const OUTPUT_DIR = guidesDir();
 const META_FILE = join(OUTPUT_DIR, '.scrape-meta.json');
 const INDEX_FILE = join(OUTPUT_DIR, 'index.md');
 
-const FORCE = process.argv.includes('--force');
-const SYNC_NLM_IDX = process.argv.indexOf('--sync-nlm');
-const SYNC_NLM_NOTEBOOK = SYNC_NLM_IDX !== -1 ? process.argv[SYNC_NLM_IDX + 1] : null;
 const CONCURRENCY = 5;
 const DELAY_MS = 300; // polite delay between batches
 const MAX_RETRIES = 3;
@@ -62,6 +58,7 @@ const CATEGORY_URLS = [
     'https://thefusebase.com/guides/personal-use/',
     'https://thefusebase.com/guides/fusebase-vibe-code/',
     'https://thefusebase.com/guides/fusebase-work/',
+    'https://thefusebase.com/guides/fusebase-sites/',
 ];
 
 // ---------------------------------------------------------------------------
@@ -139,8 +136,11 @@ function createTurndown(): TurndownService {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function sha256(content: string): string {
-    return createHash('sha256').update(content).digest('hex');
+function notebookError(error: unknown): string {
+    if (typeof error === 'object' && error && 'stderr' in error && error.stderr) {
+        return publicErrorMessage(error.stderr.toString());
+    }
+    return publicErrorMessage(error);
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -150,14 +150,7 @@ async function sleep(ms: number): Promise<void> {
 async function fetchWithRetry(url: string, retries = MAX_RETRIES): Promise<string> {
     for (let attempt = 1; attempt <= retries; attempt++) {
         try {
-            const resp = await fetch(url, {
-                headers: {
-                    'User-Agent': 'FuseBase-Guide-Scraper/1.0',
-                    'Accept': 'text/html',
-                },
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
-            return await resp.text();
+            return await downloadArticle(url);
         } catch (err) {
             if (attempt === retries) throw err;
             const delay = 1000 * Math.pow(2, attempt - 1);
@@ -177,7 +170,7 @@ async function loadMeta(): Promise<ScrapeMeta> {
 }
 
 async function saveMeta(meta: ScrapeMeta): Promise<void> {
-    await writeFile(META_FILE, JSON.stringify(meta, null, 2), 'utf-8');
+    atomicWrite(META_FILE, JSON.stringify(meta, null, 2));
 }
 
 /** Run promises in batches of `n` with optional delay between batches */
@@ -215,25 +208,12 @@ async function discoverLinks(): Promise<GuideLink[]> {
                 const href = $(el).attr('href');
                 if (!href) return;
 
-                // Normalize URL
-                let fullUrl = href;
-                if (href.startsWith('/')) {
-                    fullUrl = `https://thefusebase.com${href}`;
-                }
-
-                const parsed = parseGuideUrl(fullUrl);
+                const parsed = parseGuideUrl(href);
                 if (!parsed) return;
                 const canonicalUrl = parsed.url;
 
                 // Skip category-level pages (they're not individual guides)
                 if (CATEGORY_URLS.some((cu) => canonicalUrl === cu || canonicalUrl === cu.replace(/\/$/, "") + "/")) return;
-                // Also skip if it exactly matches one of the known section roots
-                const sectionRoots = CATEGORY_URLS.map(u => {
-                    const m = u.match(/\/guides\/([^/]+)\/?$/);
-                    return m ? m[1] : '';
-                }).filter(Boolean);
-                if (sectionRoots.includes(parsed.slug)) return;
-
                 if (!allLinks.has(canonicalUrl)) {
                     allLinks.set(canonicalUrl, {
                         url: canonicalUrl,
@@ -268,12 +248,11 @@ function extractContent($: cheerio.CheerioAPI): { title: string; html: string } 
         'Untitled';
 
     // Primary: BetterDocs content container
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let contentEl: any = $('.betterdocs-content');
+    let contentEl = $('.betterdocs-content');
 
     if (contentEl.length === 0) {
         // Fallback: try other common selectors
-        for (const sel of ['.entry-content', '.post-content', 'article', 'main']) {
+        for (const sel of ['.entry-content', '.post-content', 'article', 'main'] as const) {
             const el = $(sel);
             if (el.length > 0) { contentEl = el; break; }
         }
@@ -308,13 +287,16 @@ async function scrapeGuide(
         const html = await fetchWithRetry(link.url);
         const $ = cheerio.load(html);
 
-        const { title, html: contentHtml } = extractContent($);
+        const { title: rawTitle, html: contentHtml } = extractContent($);
+        const title = rawTitle.replace(/\s+/g, ' ').trim();
 
         // Convert to markdown
         let markdown = td.turndown(contentHtml);
 
         // Clean up excessive blank lines
         markdown = markdown.replace(/\n{3,}/g, '\n\n').trim();
+
+        if (!markdown) throw new Error("Guide content was empty. Keeping any previous copy.");
 
         // Add YAML frontmatter
         const frontmatter = [
@@ -345,6 +327,7 @@ async function writeGuides(
     links: GuideLink[],
     td: TurndownService,
     meta: ScrapeMeta,
+    force: boolean,
 ): Promise<{ newCount: number; updatedCount: number; unchangedCount: number; failedCount: number }> {
     console.log('📝 Phase 2-3: Scraping and writing guides...\n');
     const stats = { newCount: 0, updatedCount: 0, unchangedCount: 0, failedCount: 0 };
@@ -356,20 +339,25 @@ async function writeGuides(
             return;
         }
 
-        const hash = sha256(result.markdown);
+        const hash = guideHash(result.markdown);
         const existing = meta.guides[link.url];
         const filePath = join(link.section, `${link.slug}.md`);
         const absPath = join(OUTPUT_DIR, filePath);
 
-        if (!FORCE && existing && existing.hash === hash && existsSync(absPath)) {
-            stats.unchangedCount++;
-            process.stdout.write('.');
-            return;
-        }
-
-        // Write file
         await mkdir(dirname(absPath), { recursive: true });
-        await writeFile(absPath, result.markdown, 'utf-8');
+        if (!(await lstat(dirname(absPath))).isDirectory()) throw new Error('Guide section must be a real directory.');
+        if (!force && existing && existsSync(absPath)) {
+            const file = await lstat(absPath);
+            if (!file.isFile()) throw new Error('Guide destination must be a regular file.');
+            // Older caches hashed the scrape time as well. Compare the normalized article on disk.
+            if (file.size <= 2 * 1024 * 1024 && guideHash(await readFile(absPath, 'utf8')) === hash) {
+                existing.hash = hash;
+                stats.unchangedCount++;
+                process.stdout.write('.');
+                return;
+            }
+        }
+        atomicWrite(absPath, result.markdown);
 
         if (existing) {
             stats.updatedCount++;
@@ -430,7 +418,7 @@ async function generateIndex(meta: ScrapeMeta): Promise<void> {
         md += '\n';
     }
 
-    await writeFile(INDEX_FILE, md, 'utf-8');
+    atomicWrite(INDEX_FILE, md);
 }
 
 // ---------------------------------------------------------------------------
@@ -444,7 +432,8 @@ async function syncToNotebookLM(meta: ScrapeMeta, notebookId: string): Promise<v
     const existingUrls = new Set<string>();
     try {
         console.log('  Checking existing sources in notebook...');
-        const listOutput = execSync(`nlm source list ${notebookId} --url`, {
+        const listOutput = execFileSync('nlm', ['source', 'list', notebookId, '--url'], {
+            windowsHide: true,
             stdio: 'pipe',
             timeout: 30000,
         }).toString();
@@ -454,19 +443,13 @@ async function syncToNotebookLM(meta: ScrapeMeta, notebookId: string): Promise<v
             if (match) existingUrls.add(match[1].trim().replace(/\/$/, ''));
         }
         console.log(`  Found ${existingUrls.size} existing source(s) in notebook\n`);
-    } catch (err: any) {
-        const msg = err?.stderr?.toString() || err?.message || '';
-        if (msg.includes('expired') || msg.includes('authentication') || msg.includes('login')) {
-            console.error('  ✗ NLM auth expired. Run `nlm login` and re-run.');
-            return;
-        }
-        console.warn(`  ⚠ Could not list existing sources: ${msg.trim().slice(0, 80)}`);
-        console.warn('  Proceeding with meta-based tracking only.\n');
+    } catch (err) {
+        throw new Error(`Could not check existing NotebookLM sources. No URLs were added. ${notebookError(err)}`, { cause: err });
     }
 
     // Step 2: Determine which URLs need adding
     const alreadySynced = new Set(meta.nlmSyncedUrls || []);
-    const allUrls = Object.keys(meta.guides);
+    const allUrls = Object.keys(meta.guides).filter(url => parseGuideUrl(url)?.url === url);
     const toSync = allUrls.filter((u) => {
         const normalized = u.replace(/\/$/, '');
         // Skip if already in notebook OR already tracked as synced
@@ -493,14 +476,15 @@ async function syncToNotebookLM(meta: ScrapeMeta, notebookId: string): Promise<v
 
     for (const url of toSync) {
         try {
-            const cmd = `nlm source add ${notebookId} --url "${url}"`;
-            execSync(cmd, { stdio: 'pipe', timeout: 30000 });
+            execFileSync('nlm', ['source', 'add', notebookId, '--url', url], {
+                stdio: 'pipe', timeout: 30000, windowsHide: true,
+            });
             added++;
             alreadySynced.add(url);
             process.stdout.write('+');
-        } catch (err: any) {
+        } catch (err) {
             failed++;
-            const msg = err?.stderr?.toString() || err?.message || 'unknown error';
+            const msg = notebookError(err);
             if (msg.includes('expired') || msg.includes('authentication') || msg.includes('login')) {
                 console.error(`\n\n  ✗ NLM auth expired after ${added} adds. Run \`nlm login\` and re-run.`);
                 break;
@@ -521,12 +505,13 @@ async function syncToNotebookLM(meta: ScrapeMeta, notebookId: string): Promise<v
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-    if (process.argv.includes("--help")) { console.log("fusebase-guides [--force]: download the official guides into FUSEBASE_GUIDES_DIR (or the package cache)."); return; }
+    const { help, force = false, notebook } = guideFlags(process.argv.slice(2));
+    if (help) { console.log(guideHelp); return; }
     console.log('═══════════════════════════════════════════════════════');
     console.log('  FuseBase Guide Scraper');
     console.log(`  Output: ${OUTPUT_DIR}`);
-    console.log(`  Mode: ${FORCE ? 'FORCE (re-scrape all)' : 'INCREMENTAL (changed only)'}`);
-    if (SYNC_NLM_NOTEBOOK) console.log(`  NLM Sync: ${SYNC_NLM_NOTEBOOK}`);
+    console.log(`  Mode: ${force ? 'FORCE (re-scrape all)' : 'INCREMENTAL (changed only)'}`);
+    if (notebook) console.log(`  NLM Sync: ${notebook}`);
     console.log('═══════════════════════════════════════════════════════');
 
     // Ensure output dir
@@ -546,7 +531,7 @@ async function main(): Promise<void> {
 
     // Phase 2-3: Scrape and write
     const td = createTurndown();
-    const stats = await writeGuides(links, td, meta);
+    const stats = await writeGuides(links, td, meta, force);
 
     // Check for removed pages
     const normalize = (u: string) => u.replace(/\/$/, "");
@@ -566,19 +551,10 @@ async function main(): Promise<void> {
     await saveMeta(meta);
 
     // Phase 5: NLM sync (strictly opt-in via --sync-nlm <notebook-id>)
-    const nlmNotebook = SYNC_NLM_NOTEBOOK;
-    if (nlmNotebook) {
-        meta.nlmNotebookId = nlmNotebook;
-        await saveMeta(meta);
-        if (stats.newCount > 0) {
-            await syncToNotebookLM(meta, nlmNotebook);
-        } else {
-            const unsynced = Object.keys(meta.guides).filter(u => !(meta.nlmSyncedUrls || []).includes(u));
-            if (unsynced.length > 0) {
-                console.log(`\n🔗 Found ${unsynced.length} previously unsynced URL(s), syncing...`);
-                await syncToNotebookLM(meta, nlmNotebook);
-            }
-        }
+    if (notebook) {
+        if (meta.nlmNotebookId !== notebook) meta.nlmSyncedUrls = [];
+        meta.nlmNotebookId = notebook;
+        await syncToNotebookLM(meta, notebook);
     }
 
     // Summary
@@ -592,37 +568,18 @@ async function main(): Promise<void> {
     console.log(`  Unchanged:        ${stats.unchangedCount}`);
     console.log(`  Failed:           ${stats.failedCount}`);
     console.log(`  Removed (flagged):${removedUrls.length}`);
-    const syncedCount = (meta.nlmSyncedUrls || []).length;
     const totalGuides = Object.keys(meta.guides).length;
-    const unsyncedCount = totalGuides - syncedCount;
-    if (nlmNotebook) {
+    if (notebook) {
+        const synced = new Set(meta.nlmSyncedUrls);
+        const syncedCount = Object.keys(meta.guides).filter(url => synced.has(url)).length;
         console.log(`  NLM synced:       ${syncedCount}/${totalGuides}`);
+        if (syncedCount < totalGuides) process.exitCode = 1;
     }
-    console.log('═══════════════════════════════════════════════════════');
-
-    // Prominent action-required banner for unsynced NLM sources
-    if (unsyncedCount > 0 && nlmNotebook) {
-        console.log('');
-        console.log('⚠️ ══════════════════════════════════════════════════════');
-        console.log(`  🆕 ${unsyncedCount} NEW GUIDE(S) NEED TO BE SYNCED TO NOTEBOOKLM`);
-        console.log(`     Notebook: ${nlmNotebook}`);
-        console.log('     NLM auth may have expired. Run:');
-        console.log('       nlm login');
-        console.log(`       npx tsx scripts/scrape-guides.ts --sync-nlm ${nlmNotebook}`);
-        console.log('⚠️ ══════════════════════════════════════════════════════');
-    } else if (unsyncedCount > 0 && !nlmNotebook) {
-        console.log('');
-        console.log('⚠️ ══════════════════════════════════════════════════════');
-        console.log(`  🆕 ${unsyncedCount} NEW GUIDE(S) DETECTED — NOT SYNCED TO NOTEBOOKLM`);
-        console.log('     No notebook ID configured. Run with --sync-nlm:');
-        console.log('       npx tsx scripts/scrape-guides.ts --sync-nlm <notebook-id>');
-        console.log('⚠️ ══════════════════════════════════════════════════════');
-    }
-
-    console.log(`\n✅ Done! Output at: ${OUTPUT_DIR}`);
+    if (stats.failedCount) process.exitCode = 1;
+    console.log(`\nOutput at: ${OUTPUT_DIR}`);
 }
 
 main().catch((err) => {
-    console.error('Fatal error:', err);
+    console.error('Fatal error:', publicErrorMessage(err));
     process.exit(1);
 });

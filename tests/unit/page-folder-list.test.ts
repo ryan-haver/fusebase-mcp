@@ -24,3 +24,43 @@ describe("default folder after moving a Gate-created page", () => {
     expect(await client.listPages("sandbox", { rootId: "root" })).toEqual({ items, total: 1 });
   });
 });
+
+describe("web page listing integrity", () => {
+  function fixture(response: unknown) {
+    const client = new FusebaseClient({ host: "web-list.invalid", orgId: "o", cookie: "web", autoRefresh: false });
+    const request = vi.fn(async () => response);
+    Object.assign(client, { request });
+    return { client, request };
+  }
+
+  it.each([
+    { items: [], total: 12 },
+    { items: [{ globalId: "x" }], total: 0 },
+    { items: [{ globalId: "x" }], total: "1" },
+    { items: [{ globalId: "x", workspaceId: "other" }], total: 1 },
+    { items: [{ globalId: "x" }, { globalId: "y" }], total: 2 },
+  ])("rejects invalid pages and inconsistent totals %j", async response => {
+    await expect(fixture(response).client.listPages("workspace", { limit: 1 })).rejects.toThrow(/listing/);
+  });
+
+  it("allows an empty page when the offset is already beyond the end", async () => {
+    const batch = { total: 5, items: [] };
+    expect(await fixture(batch).client.listPages("workspace", { offset: 9 })).toEqual(batch);
+  });
+
+  it.each(["unsorted", "title"])("stops a %s scan when the web service ignores offsets", async mode => {
+    const { client, request } = fixture({ items: [{ globalId: "same", parentId: "default" }], total: 400 });
+    const reading = mode === "unsorted" ? client.listPages("workspace", { rootId: "default" })
+      : client.searchPages("workspace", { offset: 0, limit: 10, query: "match", match: "title" });
+    await expect(reading).rejects.toThrow(/repeated/);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a page for the wrong target and a web workspace for another organization", async () => {
+    const page = { globalId: "other", workspaceId: "ws" };
+    await expect(fixture(page).client.getPage("ws", "requested")).rejects.toThrow(/different page/);
+    await expect(fixture(page).client.getPage("wrong", "other")).rejects.toThrow(/different workspace/);
+    await expect(fixture([{ workspaceId: "ws", orgId: "elsewhere" }]).client.listWebWorkspaces()).rejects.toThrow(/organization/);
+    await expect(fixture({ notes: [page], count: 1 }).client.getRecentPages("wrong")).rejects.toThrow(/workspace/);
+  });
+});

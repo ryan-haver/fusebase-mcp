@@ -6,7 +6,7 @@
  * Protocol (as used by the FuseBase web editor):
  *
  *   1. Get JWT via POST /v4/api/workspaces/{wsId}/texts/{pageId}/tokens
- *   2. Build initial Y.Doc with empty paragraph (this is what the browser does)
+ *   2. Initialize a blank Y.Doc to receive the server snapshot
  *   3. Encode SyncStep1 from initial doc state, embed in URL as base64
  *   4. Open WebSocket to wss://text.nimbusweb.me/socket.io.editor/{ws}/{page}
  *      with ?token=JWT&cid=...&encv2=true&syncStep1=...
@@ -14,7 +14,7 @@
  *   6. Server sends SyncStep1 → respond with SyncStep2 (our state)
  *   7. Server sends SyncStep2 → apply update to our doc (try V2 then V1)
  *   8. Write content blocks → send incremental V1 updates
- *   9. Wait for processing, then close
+ *   9. Close and confirm the update on a fresh connection
  *
  * Message types (raw binary ArrayBuffer):
  *   0x00 = sync: sub 0x00=step1, 0x01=step2, 0x02=update
@@ -28,8 +28,13 @@
  */
 
 import * as Y from "yjs";
-import * as encoding from "lib0/encoding";
+import { publicErrorMessage } from "./error-redaction.js";
+import { checkCancelled, reportProgress, requestSignal, requestTimeout, waitForRequest } from "./request-context.js";
+import { keyedWriteLock } from "./write-lock.js";
+import { apiPath } from "./url-path.js";
 import { WebSocket } from "ws";
+import { pageContentHash } from "./content-hash.js";
+import { htmlToMarkdown } from "./tools/helpers.js";
 import type { ContentBlock, InlineSegment } from "./content-schema.js";
 import { applyYjsUpdate, decodeYDocToHtml } from "./yjs-html-decoder.js";
 import { randomId, LOWER_ALPHANUMERIC, HEX } from "./ids.js";
@@ -53,7 +58,9 @@ function writeVarUint(buf: number[], num: number): void {
 function readVarUint(data: Uint8Array, offset: number): [number, number] {
   let result = 0, shift = 0, byte: number;
   do {
+    if (offset >= data.length || shift >= 35) throw new Error("Incomplete editor sync header");
     byte = data[offset++];
+    if (shift === 28 && byte > 7) throw new Error("Invalid editor sync length");
     result |= (byte & 0x7f) << shift;
     shift += 7;
   } while (byte & 0x80);
@@ -105,6 +112,59 @@ function encodeAwarenessMessage(clientId: number, clock: number, state: string):
   return result;
 }
 
+/** Decode one editor sync frame. Never treat a short or truncated update as an empty document. */
+export function editorSyncFrame(data: Uint8Array): { subType: number; payload: Uint8Array } {
+  const [subType, offset] = readVarUint(data, 1);
+  const [length, start] = readVarUint(data, offset);
+  if (length < 1 || start + length !== data.byteLength) throw new Error("Invalid editor sync payload length");
+  return { subType, payload: data.subarray(start) };
+}
+
+function editorSocket(host: string, workspaceId: string, pageId: string, cookie: string, jwt: string, doc: Y.Doc) {
+  const url = new URL(apiPath`/socket.io.editor/${workspaceId}/${pageId}`, `wss://${WS_TEXT_HOST}`);
+  url.search = new URLSearchParams({
+    token: jwt, cid: String(doc.clientID), app: "web", reason: "editor", "web-editor": "1.1.10",
+    frame_id: randomAlphaNum(7), ratempt: "0", widx: "0", encv2: "true",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    syncStep1: Buffer.from(encodeSyncMessage(0, Y.encodeStateVector(doc))).toString("base64"),
+  }).toString();
+  return new WebSocket(url, { headers: { origin: `https://${host}`, cookie } });
+}
+
+function sendEditorToken(ws: WebSocket, jwt: string): void {
+  const header: number[] = [];
+  const body = Buffer.from(jwt);
+  writeVarUint(header, 300);
+  writeVarUint(header, body.byteLength);
+  ws.send(Buffer.concat([Buffer.from(header), body]));
+}
+
+/** Read and write sessions speak the same sync protocol. Keep decoding errors inside the socket boundary. */
+function onEditorUpdate(
+  ws: WebSocket, doc: Y.Doc, jwt: string, done: () => boolean,
+  apply: (payload: Uint8Array, snapshot: boolean) => void, fail: (error: unknown) => void,
+): void {
+  ws.on("open", () => {
+    if (!done()) ws.send(Buffer.from(encodeAwarenessMessage(doc.clientID, 0, "{}")));
+  });
+  ws.on("message", (raw: Buffer, isBinary: boolean) => {
+    if (done() || !isBinary) return;
+    try {
+      if (raw[0] === 0x11) { ws.send(Buffer.from([0x12])); return; }
+      if (raw[0] !== 0) return;
+      const { subType, payload } = editorSyncFrame(raw);
+      if (subType === 0) {
+        sendEditorToken(ws, jwt);
+        ws.send(Buffer.from(encodeSyncMessage(1, Y.encodeStateAsUpdateV2(doc, payload))));
+      } else if (subType === 1 || subType === 2) {
+        apply(payload, subType === 1);
+      }
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
 // ─── Block ID generator ───
 
 let blockCounter = 0;
@@ -139,7 +199,7 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
 
   function insertInlineText(ytext: Y.Text, offset: number, segments: InlineSegment[]): number {
     for (const seg of segments) {
-      const attrs: Record<string, any> = {};
+      const attrs: Record<string, unknown> = {};
       if (seg.bold) attrs.bold = true;
       if (seg.italic) attrs.italic = true;
       if (seg.strikethrough) attrs.strikethrough = true;
@@ -151,7 +211,7 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
       // inserted text the formatting of the character before it, so plain text after a bold
       // run or a link would become bold / linked too (CON-1).
       if (seg.embed) {
-        ytext.insertEmbed(offset, seg.embed as any, attrs);
+        ytext.insertEmbed(offset, seg.embed, attrs);
         offset += 1; // object embed takes 1 unit of length
       } else if (seg.text) {
         ytext.insert(offset, seg.text, attrs);
@@ -402,7 +462,7 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
             }
             // Column-level format options
             if (col.format) {
-              const fmt: Record<string, any> = {};
+              const fmt: Record<string, unknown> = {};
               if (col.format.currency) fmt.currency = col.format.currency;
               if (col.format.customSymbol) fmt.customSymbol = col.format.customSymbol;
               if (col.format.type) fmt.type = col.format.type;
@@ -1010,16 +1070,17 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
 
 async function getAuthToken(host: string, workspaceId: string, pageId: string, cookie: string, timeoutMs = 15000): Promise<string> {
   const res = await fetch(
-    `https://${host}/v4/api/workspaces/${encodeURIComponent(workspaceId)}/texts/${encodeURIComponent(pageId)}/tokens`,
+    `https://${host}` + apiPath`/v4/api/workspaces/${workspaceId}/texts/${pageId}/tokens`,
     {
       method: "POST",
       headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({ tokens: [] }),
-      signal: AbortSignal.timeout(timeoutMs), // CON-4: the token fetch was outside the write timeout
+      signal: requestTimeout(timeoutMs), // CON-4: the token fetch was outside the write timeout
     },
   );
   if (!res.ok) throw new Error(`Token request failed: ${res.status}`);
   const data = (await res.json()) as { token: string };
+  if (typeof data?.token !== "string" || !data.token.trim()) throw new Error("Editor did not issue a token.");
   return data.token;
 }
 
@@ -1041,21 +1102,24 @@ export async function writeContentViaWebSocket(
   pageId: string,
   cookie: string,
   blocks: ContentBlock[],
-  options: {
-    /** Replace existing content (default: true) */
-    replace?: boolean;
-    /** Timeout in ms (default: 20000) */
-    timeout?: number;
-  } = {},
+  options: EditorWriteOptions = {},
 ): Promise<WriteResult> {
   // One write per page at a time in this process, so concurrent replaces can't interleave (CON-5).
-  return withPageLock(`${host}/${workspaceId}/${pageId}`, async () => {
-    const sent = await sendContentUpdate(host, workspaceId, pageId, cookie, blocks, options);
-    if (!sent.success || !sent.pending) return { success: sent.success, error: sent.error };
-    // CON-4: confirm the server actually holds our update instead of trusting a timer.
-    const confirmed = await confirmUpdate(host, workspaceId, pageId, cookie, sent.pending);
-    if (!confirmed.success || options.replace === false || !confirmed.doc || !sent.rootIds) return stripDoc(confirmed);
-    return finishReplace(host, workspaceId, pageId, cookie, sent.rootIds, confirmed.doc, options.timeout);
+  const key = JSON.stringify([host, workspaceId, pageId]);
+  return withPageLock(key, async () => {
+    checkCancelled();
+    reportProgress("Synchronizing with the page editor");
+    const sent = await sendContentUpdate(host, workspaceId, pageId, cookie, blocks, options, knownPageState.get(key));
+    if (!sent.success || (!sent.pending && !sent.rootIds)) return { success: sent.success, error: sent.error, unconfirmed: sent.unconfirmed };
+    const confirmed = await confirmUpdate(host, workspaceId, pageId, cookie, sent.pending, sent.rootIds);
+    if (!confirmed.success || !confirmed.doc) return stripDoc(confirmed);
+    if (sent.rootIds) {
+      const result = verifyReplacement(confirmed.doc, sent.rootIds);
+      if (!result.success) return result;
+    }
+    // An unconfirmed write must never be replayed from the process cache on the next request.
+    knownPageState.remember(key, Y.encodeStateAsUpdate(confirmed.doc));
+    return { success: true };
   });
 }
 
@@ -1071,64 +1135,34 @@ function stripDoc(result: WriteResult & { doc?: Y.Doc }): WriteResult {
   return rest;
 }
 
-// ─── Replace completion (CON-10) ───
-//
-// A replace deletes the blocks in the copy of the page it received when it connected. If
-// another write (or a just-confirmed append that hasn't reached this copy yet) added blocks
-// that copy didn't have, they survive the replace. After a replace is confirmed, the page is
-// re-read; any top-level block we didn't write is removed in a follow-up update.
-
-/** Top-level blocks in `doc` that aren't among `own` (the blocks a replace wrote). */
-export function foreignRootBlocks(doc: Y.Doc, own: readonly string[]): string[] {
-  const mine = new Set(own);
-  return doc.getArray<string>("rootChildren").toArray().filter((id) => !mine.has(id));
+export interface EditorWriteOptions {
+  replace?: boolean;
+  timeout?: number;
+  expectedContentHash?: string;
+  hashFormat?: "html" | "markdown";
 }
 
-/** Remove top-level blocks from `doc`, with everything nested under them. */
-export function removeRootBlocks(doc: Y.Doc, ids: readonly string[]): void {
+/** Compare the synchronized document just before the edit. The editor has no atomic conditional write. */
+export function assertContentUnchanged(doc: Y.Doc, options: EditorWriteOptions): void {
+  if (!options.expectedContentHash) return;
+  const html = decodeYDocToHtml(doc);
+  const rendered = options.hashFormat === "markdown" ? htmlToMarkdown(html) : html;
+  if (pageContentHash(rendered) !== options.expectedContentHash) {
+    throw new Error("Page changed since the last read or the hash format differs. No update sent. Re-read the page and reconcile edits.");
+  }
+}
+
+/** A different block may be a collaborator's edit. Never issue a second deletion to make the read-back match. */
+export function verifyReplacement(doc: Y.Doc, own: readonly string[]): WriteResult {
+  const observed = doc.getArray<string>("rootChildren").toArray();
   const blocks = doc.getMap("blocks");
-  const remove = new Set(ids);
-  const rch = doc.getArray<string>("rootChildren");
-  for (let i = rch.length - 1; i >= 0; i--) if (remove.has(rch.get(i))) rch.delete(i, 1);
-  const drop = (id: string, depth = 0) => {
-    const b = blocks.get(id);
-    const children = b instanceof Y.Map ? b.get("children") : undefined;
-    if (children instanceof Y.Array && depth < 50) for (const c of children.toArray()) if (typeof c === "string") drop(c, depth + 1);
-    blocks.delete(id);
+  if (observed.length === own.length && own.every((id, i) => observed[i] === id && blocks.has(id))) {
+    return { success: true };
+  }
+  return {
+    success: false,
+    error: "The replacement was sent, but the page contains different blocks or ordering. Concurrent edits were preserved. Re-read the page and reconcile changes before retrying.",
   };
-  for (const id of ids) drop(id);
-}
-
-async function finishReplace(
-  host: string,
-  workspaceId: string,
-  pageId: string,
-  cookie: string,
-  own: string[],
-  doc: Y.Doc,
-  timeout?: number,
-  passes = 2,
-): Promise<WriteResult> {
-  let foreign = foreignRootBlocks(doc, own);
-  for (let pass = 0; foreign.length > 0 && pass < passes; pass++) {
-    const sent = await sendContentUpdate(host, workspaceId, pageId, cookie, [], { replace: false, timeout, removeRootIds: foreign });
-    if (!sent.success) return { success: false, error: `Replace wrote the new content, but removing ${foreign.length} leftover block(s) failed: ${sent.error}` };
-    // Deletes can't be confirmed through the state vector: re-read until they're gone.
-    for (const delayMs of CONFIRM_DELAYS_MS) {
-      await new Promise((r) => setTimeout(r, delayMs));
-      const read = await readContentViaWebSocket(host, workspaceId, pageId, cookie, { timeout: 10000 });
-      if (!read.success || !read.doc) continue;
-      foreign = foreignRootBlocks(read.doc, own);
-      if (foreign.length === 0) break;
-    }
-  }
-  if (foreign.length > 0) {
-    return {
-      success: false,
-      error: `Replace wrote the new content, but ${foreign.length} block(s) added to the page at the same time are still there. Read the page and replace again.`,
-    };
-  }
-  return { success: true };
 }
 
 // ─── Latest state this process wrote, per page (CON-11) ───
@@ -1141,14 +1175,33 @@ async function finishReplace(
 // lacks. Y.js merges are idempotent and keep everyone's deletions, so this never resurrects
 // content. Reads are never merged with this state: read-backs must come from FuseBase.
 
-const knownPageState = new Map<string, Uint8Array>();
-const MAX_KNOWN_PAGES = 200;
+export class ConfirmedPageCache {
+  private readonly pages = new Map<string, Uint8Array>();
+  private bytes = 0;
 
-function rememberPageState(key: string, doc: Y.Doc): void {
-  knownPageState.delete(key); // re-insert: most recent last
-  knownPageState.set(key, Y.encodeStateAsUpdate(doc));
-  if (knownPageState.size > MAX_KNOWN_PAGES) knownPageState.delete(knownPageState.keys().next().value!);
+  constructor(private readonly maxPages = 200, private readonly maxBytes = 32 * 1024 * 1024) {}
+
+  get(key: string): Uint8Array | undefined {
+    return this.pages.get(key);
+  }
+
+  remember(key: string, state: Uint8Array): void {
+    this.drop(key);
+    if (state.byteLength > this.maxBytes) return;
+    this.pages.set(key, state);
+    this.bytes += state.byteLength;
+    while (this.pages.size > this.maxPages || this.bytes > this.maxBytes) {
+      this.drop(this.pages.keys().next().value!);
+    }
+  }
+
+  private drop(key: string): void {
+    this.bytes -= this.pages.get(key)?.byteLength ?? 0;
+    this.pages.delete(key);
+  }
 }
+
+const knownPageState = new ConfirmedPageCache();
 
 /**
  * Merge `known` (what this process last wrote to the page) into `doc` (the server's copy),
@@ -1164,19 +1217,7 @@ export function composeUpdate(doc: Y.Doc, known: Uint8Array | undefined, change:
 
 // ─── Per-page write lock (CON-5) ───
 
-const pageLocks = new Map<string, Promise<unknown>>();
-
-/** Run `fn` after any earlier write to the same page in this process has finished. */
-export async function withPageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const previous = pageLocks.get(key) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(fn);
-  pageLocks.set(key, run);
-  try {
-    return await run;
-  } finally {
-    if (pageLocks.get(key) === run) pageLocks.delete(key);
-  }
-}
+export const withPageLock = keyedWriteLock();
 
 // ─── Write confirmation (CON-4) ───
 
@@ -1198,15 +1239,20 @@ async function confirmUpdate(
   workspaceId: string,
   pageId: string,
   cookie: string,
-  pending: PendingUpdate,
+  pending: PendingUpdate | undefined,
+  rootIds: readonly string[] | undefined,
 ): Promise<WriteResult & { doc?: Y.Doc }> {
   let lastError = "";
   const attempts = CONFIRM_DELAYS_MS.length;
   for (const delayMs of CONFIRM_DELAYS_MS) {
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    reportProgress("Verifying the editor update");
+    await waitForRequest(delayMs);
     const read = await readContentViaWebSocket(host, workspaceId, pageId, cookie, { timeout: 10000 });
     if (read.success && read.doc) {
-      if (docHasUpdate(read.doc, pending)) return { success: true, doc: read.doc };
+      // A delete-only update has no new clock. Verify the actual result, even for an empty page.
+      if (pending ? docHasUpdate(read.doc, pending) : rootIds && verifyReplacement(read.doc, rootIds).success) {
+        return { success: true, doc: read.doc };
+      }
     } else {
       lastError = read.error ?? "read failed";
     }
@@ -1228,9 +1274,10 @@ async function sendContentUpdate(
   pageId: string,
   cookie: string,
   blocks: ContentBlock[],
-  options: { replace?: boolean; timeout?: number; removeRootIds?: string[] },
-): Promise<{ success: boolean; error?: string; pending?: PendingUpdate; rootIds?: string[] }> {
-  const { replace = true, timeout = 20000, removeRootIds } = options;
+  options: EditorWriteOptions,
+  known: Uint8Array | undefined,
+): Promise<WriteResult & { pending?: PendingUpdate; rootIds?: string[] }> {
+  const { replace = true, timeout = 20000 } = options;
 
   // Step 1: Get JWT
   let jwt: string;
@@ -1240,199 +1287,91 @@ async function sendContentUpdate(
     return { success: false, error: `JWT auth failed: ${(e as Error).message}` };
   }
 
-  // Step 2: Prepare initial Y.Doc
-  // The browser creates its doc with the initial content BEFORE connecting.
-  // The SyncStep1 in the URL is encoded from this initial state.
   const ydoc = new Y.Doc();
-
-  // Build the SyncStep1 for the URL parameter
-  // This is the state vector of our (empty) doc
-  const encoder = encoding.createEncoder();
-  encoding.writeVarUint(encoder, 0); // sync message type
-  encoding.writeVarUint(encoder, 0); // sub-type: step1
-  const sv = Y.encodeStateVector(ydoc);
-  encoding.writeVarUint8Array(encoder, sv);
-  const syncStep1Bytes = encoding.toUint8Array(encoder);
-  const syncStep1B64 = Buffer.from(syncStep1Bytes).toString("base64");
-
-  // Step 3: Build WebSocket URL — MUST include encv2=true
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const textHost = WS_TEXT_HOST;
-  const wsUrl = [
-    `wss://${textHost}/socket.io.editor/${workspaceId}/${pageId}`,
-    `?token=${jwt}`,
-    `&cid=${ydoc.clientID}`,
-    `&app=web&reason=editor&web-editor=1.1.10`,
-    `&frame_id=${randomAlphaNum(7)}`,
-    `&ratempt=0&widx=0`,
-    `&encv2=true`,  // CRITICAL: enables V2 encoding on server
-    `&timezone=${encodeURIComponent(tz)}`,
-    `&syncStep1=${encodeURIComponent(syncStep1B64)}`,
-  ].join("");
-
-  // Step 4: Connect and sync
   return new Promise((resolve) => {
-    const ws = new WebSocket(wsUrl, {
-      headers: { origin: `https://${host}`, cookie },
-    });
-
+    checkCancelled();
+    const signal = requestSignal();
+    const ws = editorSocket(host, workspaceId, pageId, cookie, jwt, ydoc);
     let resolved = false;
     let pending: PendingUpdate | undefined; // set once our update has been sent
     let rootIds: string[] | undefined; // top-level blocks a replace wrote
-    const done = (result: { success: boolean; error?: string; pending?: PendingUpdate; rootIds?: string[] }) => {
-      if (!resolved) { resolved = true; clearTimeout(timeoutId); resolve(result); }
+    const done = (result: WriteResult & { pending?: PendingUpdate; rootIds?: string[] }) => {
+      if (resolved) return;
+      resolved = true;
+      signal?.removeEventListener("abort", cancel);
+      clearTimeout(timeoutId);
+      resolve(result);
       try { ws.close(); } catch { /* already closed */ }
     };
     // Once the update is on the wire, let confirmation decide instead of reporting failure.
     const doneAfterSend = () => done({ success: true, pending, rootIds });
 
     let sent = false; // the update is on the wire
-    const timeoutId = setTimeout(() => (pending || sent ? doneAfterSend() : done({ success: false, error: "Timeout" })), timeout);
+    const cancel = () => done({ success: false, unconfirmed: sent, error: sent
+      ? "Cancelled after the update was sent. Verify the page before retrying."
+      : "Cancelled before sending the page update." });
+    signal?.addEventListener("abort", cancel, { once: true });
+    const timeoutId = setTimeout(() => (sent ? doneAfterSend() : done({ success: false, error: "Timeout" })), timeout);
 
-    ws.on("error", (e: Error) => (pending ? doneAfterSend() : done({ success: false, error: `WebSocket error: ${e.message}` })));
+    ws.on("error", (e: Error) => (sent ? doneAfterSend() : done({ success: false, error: `WebSocket error: ${e.message}` })));
     ws.on("close", (code: number, reason: Buffer) => {
       if (resolved) return;
-      if (pending) doneAfterSend();
+      if (sent) doneAfterSend();
       else done({ success: false, error: `Connection closed before sync (code=${code}, reason=${reason?.toString() || "none"})` });
     });
-    (ws as any).on("unexpected-response", (_req: unknown, res: { statusCode: number }) => {
+    ws.on("unexpected-response", (_req, res) => {
+      res.resume();
       done({ success: false, error: `WebSocket upgrade failed: HTTP ${res.statusCode} (text sync server may be down)` });
     });
 
-    ws.on("open", () => {
-      // Browser sends ONLY awareness on open — SyncStep1 is handled via URL param
-      // Token auth (type 300) is sent AFTER sync completes, just before content writes
-      const awarenessMsg = encodeAwarenessMessage(ydoc.clientID, 0, "{}");
-      ws.send(Buffer.from(awarenessMsg));
-    });
-
     let wrote = false;
-    ws.on("message", (raw: Buffer, isBinary: boolean) => {
-      // Ignore anything after the outcome is decided (e.g. a step 2 arriving after the timeout).
-      if (resolved || !isBinary) return;
-      const data = new Uint8Array(raw);
-      if (data.length === 0) return;
-
-      const msgType = data[0];
-
-      // Ping → Pong
-      if (msgType === 0x11) { ws.send(Buffer.from(new Uint8Array([0x12]))); return; }
-      if (msgType === 0x12 || msgType === 0x01) return; // Pong, awareness
-
-      // Sync (type 0)
-      if (msgType !== 0x00) return;
-      const [subType, subOff] = readVarUint(data, 1);
-
-      if (subType === 0) {
-        // Server SyncStep1: server sends its state vector
-        // Send token auth (type 300) and reply with SyncStep2 (subType 1)
-        // so that the server dispatches its document state (SyncStep2)
-        const [svLen, svStart] = readVarUint(data, subOff);
-        const serverSv = data.slice(svStart, svStart + svLen);
-
-        const jwtBytes = new TextEncoder().encode(jwt);
-        const tokenHeader: number[] = [];
-        writeVarUint(tokenHeader, 300);
-        writeVarUint(tokenHeader, jwtBytes.length);
-        const tokenMsg = new Uint8Array(tokenHeader.length + jwtBytes.length);
-        tokenMsg.set(tokenHeader);
-        tokenMsg.set(jwtBytes, tokenHeader.length);
-        ws.send(Buffer.from(tokenMsg));
-
-        const update = Y.encodeStateAsUpdateV2(ydoc, serverSv);
-        ws.send(Buffer.from(encodeSyncMessage(0x01, update)));
-      }
-
-      else if (subType === 1) {
-        // Server SyncStep2: server sends its document state
-        // With encv2=true, the data is V2-encoded
-        if (wrote) return; // a duplicate step 2 must not write the content twice (CON-4)
-        wrote = true;
-        const [uLen, uStart] = readVarUint(data, subOff);
-        const updateData = data.slice(uStart, uStart + uLen);
-
-        // Apply server state (V2 with encv2=true, V1 fallback). Never write on top of a
-        // document we couldn't read: replace would drop content we never saw.
-        try {
-          applyYjsUpdate(ydoc, updateData);
-        } catch {
-          done({ success: false, error: "Failed to apply server document state" });
-          return;
+    onEditorUpdate(ws, ydoc, jwt, () => resolved || sent, (update, snapshot) => {
+      if (wrote) return;
+      applyYjsUpdate(ydoc, update);
+      if (!snapshot) return;
+      wrote = true;
+      const diff = composeUpdate(ydoc, known, () => {
+        assertContentUnchanged(ydoc, options);
+        if (replace) {
+          // Clear existing content from both structures
+          const rch = ydoc.getArray<string>("rootChildren");
+          const blk = ydoc.getMap("blocks");
+          if (rch.length > 0) rch.delete(0, rch.length);
+          blk.clear();
+          // Also clear root.children if it exists (browser keeps it empty)
+          const root = ydoc.getMap("root");
+          const rootCh = root.get("children");
+          if (rootCh instanceof Y.Array && rootCh.length > 0) rootCh.delete(0, rootCh.length);
         }
-
-        // Now write our content and send the update
-        try {
-          const pageKey = `${host}/${workspaceId}/${pageId}`;
-          // The update goes out relative to the server's copy, so it also carries our earlier
-          // writes that copy hasn't caught up on (CON-11).
-          const diff = composeUpdate(ydoc, knownPageState.get(pageKey), () => {
-            if (removeRootIds) {
-              removeRootBlocks(ydoc, removeRootIds);
-              return;
-            }
-            if (replace) {
-              // Clear existing content from both structures
-              const rch = ydoc.getArray<string>("rootChildren");
-              const blk = ydoc.getMap("blocks");
-              if (rch.length > 0) rch.delete(0, rch.length);
-              for (const k of Array.from(blk.keys())) blk.delete(k);
-              // Also clear root.children if it exists (browser keeps it empty)
-              const root = ydoc.getMap("root");
-              const rootCh = root.get("children");
-              if (rootCh instanceof Y.Array && rootCh.length > 0) rootCh.delete(0, rootCh.length);
-            }
-            // Ensure root.children exists (browser creates it, even if empty)
-            const root = ydoc.getMap("root");
-            if (!root.has("children")) {
-              root.set("children", new Y.Array<string>());
-            }
-            addBlocksToDoc(ydoc, blocks);
-          });
-          if (replace && !removeRootIds) rootIds = ydoc.getArray<string>("rootChildren").toArray();
-          rememberPageState(pageKey, ydoc);
-
-          // Send token auth (type 300) before content update — browser sends this after sync
-          const jwtBytes = new TextEncoder().encode(jwt);
-          const tokenHeader: number[] = [];
-          writeVarUint(tokenHeader, 300);
-          writeVarUint(tokenHeader, jwtBytes.length);
-          const tokenMsg = new Uint8Array(tokenHeader.length + jwtBytes.length);
-          tokenMsg.set(tokenHeader);
-          tokenMsg.set(jwtBytes, tokenHeader.length);
-          ws.send(Buffer.from(tokenMsg));
-
-          // Server expects V1 outbound update encoding (composeUpdate encodes V1)
-          const clock = Y.decodeStateVector(Y.encodeStateVector(ydoc)).get(ydoc.clientID) ?? 0;
-          // Deletes don't advance our clock, so a delete-only update (e.g. removing leftover
-          // blocks after a replace) is recognised by its delete set.
-          const hasDeletes = Y.decodeUpdate(diff).ds.clients.size > 0;
-          if (clock === 0 && !hasDeletes) {
-            done({ success: true }); // nothing to write (e.g. an empty append)
-            return;
-          }
-          // Inserts are confirmed through the state vector; delete-only updates by re-reading.
-          if (clock > 0) pending = { clientId: ydoc.clientID, clock };
-          sent = true;
-          ws.send(Buffer.from(encodeSyncMessage(0x02, diff)), () => {
-            // Handed to the socket; give the server a moment to process before closing.
-            setTimeout(doneAfterSend, 300);
-          });
-        } catch (e) {
-          done({ success: false, error: `Write failed: ${(e as Error).message}` });
+        // Ensure root.children exists (browser creates it, even if empty)
+        const root = ydoc.getMap("root");
+        if (!root.has("children")) {
+          root.set("children", new Y.Array<string>());
         }
-      }
+        addBlocksToDoc(ydoc, blocks);
+      });
+      if (replace) rootIds = ydoc.getArray<string>("rootChildren").toArray();
 
-      else if (subType === 2) {
-        // Incremental update from server or another client
-        const [uLen, uStart] = readVarUint(data, subOff);
-        try {
-          applyYjsUpdate(ydoc, data.slice(uStart, uStart + uLen));
-        } catch (e) {
-          // Before our write this would leave us with an inconsistent view of the page; after
-          // it, confirmation re-reads the page anyway.
-          if (!pending) done({ success: false, error: `Could not decode page update: ${(e as Error).message}` });
-        }
+      sendEditorToken(ws, jwt);
+
+      // Server expects V1 outbound update encoding (composeUpdate encodes V1)
+      const clock = Y.decodeStateVector(Y.encodeStateVector(ydoc)).get(ydoc.clientID) ?? 0;
+      // Deletes do not advance our clock. An intentional clear can carry only a delete set.
+      const hasDeletes = Y.decodeUpdate(diff).ds.clients.size > 0;
+      if (clock === 0 && !hasDeletes) {
+        done({ success: true }); // nothing to write (e.g. an empty append)
+        return;
       }
+      // Inserts are confirmed through the state vector; delete-only updates by re-reading.
+      if (clock > 0) pending = { clientId: ydoc.clientID, clock };
+      sent = true;
+      ws.send(Buffer.from(encodeSyncMessage(0x02, diff)), () => {
+        // Handed to the socket; give the server a moment to process before closing.
+        setTimeout(doneAfterSend, 300);
+      });
+    }, (error) => {
+      if (sent) return doneAfterSend();
+      done({ success: false, error: `Write failed: ${publicErrorMessage(error)}` });
     });
   });
 }
@@ -1457,42 +1396,16 @@ export async function readContentViaWebSocket(
   // Step 1: Get JWT
   let jwt: string;
   try {
-    jwt = await getAuthToken(host, workspaceId, pageId, cookie);
+    jwt = await getAuthToken(host, workspaceId, pageId, cookie, timeout);
   } catch (e) {
     return { success: false, error: `JWT auth failed: ${(e as Error).message}` };
   }
 
-  // Step 2: Prepare Y.Doc
   const ydoc = new Y.Doc();
-  const encoder = encoding.createEncoder();
-  encoding.writeVarUint(encoder, 0);
-  encoding.writeVarUint(encoder, 0);
-  const sv = Y.encodeStateVector(ydoc);
-  encoding.writeVarUint8Array(encoder, sv);
-  const syncStep1Bytes = encoding.toUint8Array(encoder);
-  const syncStep1B64 = Buffer.from(syncStep1Bytes).toString("base64");
-
-  // Step 3: Build WS URL
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const textHost = WS_TEXT_HOST;
-  const wsUrl = [
-    `wss://${textHost}/socket.io.editor/${workspaceId}/${pageId}`,
-    `?token=${jwt}`,
-    `&cid=${ydoc.clientID}`,
-    `&app=web&reason=editor&web-editor=1.1.10`,
-    `&frame_id=${randomAlphaNum(7)}`,
-    `&ratempt=0&widx=0`,
-    `&encv2=true`,
-    `&timezone=${encodeURIComponent(tz)}`,
-    `&syncStep1=${encodeURIComponent(syncStep1B64)}`,
-  ].join("");
-
-  // Step 4: Connect, sync, and decode
   return new Promise((resolve) => {
-    const ws = new WebSocket(wsUrl, {
-      headers: { origin: `https://${host}`, cookie },
-    });
-
+    checkCancelled();
+    const signal = requestSignal();
+    const ws = editorSocket(host, workspaceId, pageId, cookie, jwt, ydoc);
     let resolved = false;
     let settleTimer: NodeJS.Timeout | null = null;
     const done = (result: { success: boolean; html?: string; doc?: Y.Doc; error?: string }) => {
@@ -1500,18 +1413,12 @@ export async function readContentViaWebSocket(
         clearTimeout(settleTimer);
         settleTimer = null;
       }
-      if (!resolved) { resolved = true; clearTimeout(timeoutId); resolve(result); }
+      if (resolved) return;
+      resolved = true;
+      signal?.removeEventListener("abort", cancel);
+      clearTimeout(timeoutId);
+      resolve(result);
       try { ws.close(); } catch { /* already closed */ }
-    };
-    // Undecodable updates and broken documents are errors, not an empty page (CON-8).
-    const applyOrFail = (update: Uint8Array): boolean => {
-      try {
-        applyYjsUpdate(ydoc, update);
-        return true;
-      } catch (e) {
-        done({ success: false, error: `Could not decode page content: ${(e as Error).message}` });
-        return false;
-      }
     };
     const finish = () => {
       try {
@@ -1521,67 +1428,28 @@ export async function readContentViaWebSocket(
       }
     };
 
+    const cancel = () => done({ success: false, error: "Editor read cancelled." });
+    signal?.addEventListener("abort", cancel, { once: true });
     const timeoutId = setTimeout(() => done({ success: false, error: "Timeout" }), timeout);
 
     ws.on("error", (e: Error) => done({ success: false, error: `WebSocket error: ${e.message}` }));
     ws.on("close", (code: number, reason: Buffer) => {
       if (!resolved) done({ success: false, error: `Connection closed (code=${code}${reason.length ? `, reason=${reason.toString()}` : ""})` });
     });
-    (ws as any).on("unexpected-response", (_req: unknown, res: { statusCode: number }) => {
+    ws.on("unexpected-response", (_req, res) => {
+      res.resume();
       done({ success: false, error: `WebSocket upgrade failed: HTTP ${res.statusCode}` });
     });
 
-    ws.on("open", () => {
-      const awarenessMsg = encodeAwarenessMessage(ydoc.clientID, 0, "{}");
-      ws.send(Buffer.from(awarenessMsg));
-    });
-
-    ws.on("message", (raw: Buffer, isBinary: boolean) => {
-      if (!isBinary) return;
-      const data = new Uint8Array(raw);
-      if (data.length === 0) return;
-      const msgType = data[0];
-      if (msgType === 0x11) { ws.send(Buffer.from(new Uint8Array([0x12]))); return; }
-      if (msgType === 0x12 || msgType === 0x01) return;
-      if (msgType !== 0x00) return;
-      const [subType, subOff] = readVarUint(data, 1);
-
-      if (subType === 0) {
-        // Server SyncStep1 — send token auth and reply with SyncStep2
-        const [svLen, svStart] = readVarUint(data, subOff);
-        const serverSv = data.slice(svStart, svStart + svLen);
-
-        // Send token auth (type 300)
-        const jwtBytes = new TextEncoder().encode(jwt);
-        const tokenHeader: number[] = [];
-        writeVarUint(tokenHeader, 300);
-        writeVarUint(tokenHeader, jwtBytes.length);
-        const tokenMsg = new Uint8Array(tokenHeader.length + jwtBytes.length);
-        tokenMsg.set(tokenHeader);
-        tokenMsg.set(jwtBytes, tokenHeader.length);
-        ws.send(Buffer.from(tokenMsg));
-
-        // Reply with SyncStep2 (subType 1)
-        const update = Y.encodeStateAsUpdateV2(ydoc, serverSv);
-        ws.send(Buffer.from(encodeSyncMessage(0x01, update)));
-      } else if (subType === 1) {
-        // Server SyncStep2 — apply the full document state
-        const [uLen, uStart] = readVarUint(data, subOff);
-        if (!applyOrFail(data.slice(uStart, uStart + uLen))) return;
-
-        // Allow trailing incremental updates (subType 2) to settle before returning
+    onEditorUpdate(ws, ydoc, jwt, () => resolved, (update, snapshot) => {
+      applyYjsUpdate(ydoc, update);
+      // Wait for a full snapshot and allow trailing incremental updates to settle.
+      if (snapshot || settleTimer) {
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(finish, 350);
-      } else if (subType === 2) {
-        const [uLen, uStart] = readVarUint(data, subOff);
-        if (!applyOrFail(data.slice(uStart, uStart + uLen))) return;
-
-        // Refresh settle timer if we already received the sync snapshot
-        if (settleTimer) {
-          clearTimeout(settleTimer);
-          settleTimer = setTimeout(finish, 350);
-        }
       }
+    }, (error) => {
+      done({ success: false, error: `Could not decode page content: ${publicErrorMessage(error)}` });
     });
   });
 }

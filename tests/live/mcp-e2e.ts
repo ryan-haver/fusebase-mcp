@@ -1,3 +1,5 @@
+import type { FusebaseTask } from "../../src/types.js";
+import type { Flow, ListedFolder, ListedPage } from "./lib/tool-results.js";
 import { collectTaskPages } from "../../src/task-pagination.js";
 import { confirmNotFound } from "./lib/harness.js";
 /**
@@ -8,7 +10,7 @@ import { confirmNotFound } from "./lib/harness.js";
  *  1. Resources: >= 3 static resources; fusebase://workspaces lists the sandbox workspace;
  *     fusebase://guides/index and fusebase://work/connectors return expected content; >= 3 templates.
  *  2. Prompts: exactly 17 prompts with the expected names; six prompts return non-empty messages.
- *  3. Tools: exactly 34 core tools incl. CRUD primitives; set_tool_tier("all") yields exactly 177
+ *  3. Tools: exactly 36 core tools incl. CRUD primitives; set_tool_tier("all") yields exactly 200
  *     tools incl. the listed extended tools.
  *  4. Profiles & session: list_agent_profiles (>= 1), switch_active_profile, check_session_health
  *     reports an authenticated session.
@@ -32,8 +34,7 @@ import { confirmNotFound } from "./lib/harness.js";
  * Every write is proven by a separate fresh read (verifyWrite) of the exact values written.
  * Everything created is deleted in a finally block; cleanup failures are reported with ⚠️.
  */
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { Client } from "@modelcontextprotocol/client";
 import {
   assert,
   assertArray,
@@ -54,8 +55,8 @@ import {
   findUserVar,
 } from "./lib/harness.js";
 
-const EXPECTED_CORE_TOOLS = 34;
-const EXPECTED_ALL_TOOLS = 177;
+const EXPECTED_CORE_TOOLS = 36;
+const EXPECTED_ALL_TOOLS = 200;
 const EXPECTED_PROMPTS = 17;
 
 /** ActivePieces automation rejected the org (plan/feature not enabled). */
@@ -71,10 +72,11 @@ function resourceText(res: ReadResourceResult, uri: string): string {
 }
 
 /** Accept a bare array or a { data: [...] } envelope; fail on anything else. */
-function listOf(payload: any, field: string): any[] {
-  const list = Array.isArray(payload) ? payload : payload?.data;
-  assertArray(list, field);
-  return list;
+function listOf(payload: unknown, field: string): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  assertObject(payload, field);
+  assertArray(payload.data, field);
+  return payload.data;
 }
 
 function firstLine(text: string): string {
@@ -121,8 +123,8 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
 
 /** Every page list_pages returns for a folder (default: the workspace root), following offset pagination to the end. */
-async function allPages(client: Client, workspaceId: string, folderId = "root"): Promise<any[]> {
-  const all: any[] = [];
+async function allPages(client: Client, workspaceId: string, folderId = "root"): Promise<ListedPage[]> {
+  const all: ListedPage[] = [];
   for (let n = 0; n < MAX_PAGES; n++) {
     const res = await callTool(client, "list_pages", { workspaceId, folderId, limit: PAGE_SIZE, offset: n * PAGE_SIZE });
     assertArray(res?.pages, "list_pages.pages");
@@ -133,21 +135,21 @@ async function allPages(client: Client, workspaceId: string, folderId = "root"):
 }
 
 /** Every task search_tasks returns for the workspace, following offset pagination to the end. */
-async function allTasks(client: Client, workspaceId: string): Promise<any[]> {
+async function allTasks(client: Client, workspaceId: string): Promise<FusebaseTask[]> {
   const {tasks} = await collectTaskPages(async (offset,limit) => {
     const res = await callTool(client, "search_tasks", {workspaceId,offset,limit});
     assertArray(res?.tasks, "search_tasks.tasks");
-    return res as import("../../src/types.js").FusebaseTaskSearchResult;
-  }, (task: import("../../src/types.js").FusebaseTask) => String(task.globalId ?? task.id ?? ""));
+    return res;
+  }, (task: FusebaseTask) => String(task.globalId ?? task.id ?? ""));
   return tasks;
 }
 
-function isTask(t: any, taskId: string): boolean {
+function isTask(t: FusebaseTask, taskId: string): boolean {
   return t?.globalId === taskId || t?.id === taskId || t?.taskId === taskId;
 }
 
 /** Find a folder by id anywhere in list_folders' nested tree (each node has `children`). */
-function findFolder(nodes: unknown, folderId: string): any {
+function findFolder(nodes: ListedFolder[] | undefined, folderId: string): ListedFolder | undefined {
   if (!Array.isArray(nodes)) return undefined;
   for (const node of nodes) {
     if (node?.id === folderId) return node;
@@ -166,7 +168,7 @@ function collapsedValue(value: unknown): boolean {
 
 
 /** ActivePieces keeps a flow's name on its current version; accept it top-level too. */
-function flowDisplayName(flow: any): unknown {
+function flowDisplayName(flow: Flow): unknown {
   return flow?.version?.displayName ?? flow?.displayName;
 }
 
@@ -175,9 +177,9 @@ async function main() {
   const workspaceId = requireSandboxWorkspace();
   console.log(`Sandbox workspace: ${workspaceId}`);
 
-  const client = await connectMcp("fusebase-test-client", { tier: "core" });
+  const client = await connectMcp("fusebase-test-client", { tier: "core", fullCatalog: true });
   let tierNotifications = 0;
-  client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { tierNotifications++; });
+  client.setNotificationHandler("notifications/tools/list_changed", () => { tierNotifications++; });
 
   const pagesToCleanup = new Set<string>();
   const foldersToCleanup: string[] = [];
@@ -187,16 +189,20 @@ async function main() {
   let taskToCleanup: string | undefined;
 
   try {
+    if (client.getProtocolEra() === "modern") await client.listen({ toolsListChanged: true });
     // ─── 1. Resources ─────────────────────────────────────────────
     console.log("\n── 1. MCP resources ──");
     const resourcesRes = await client.listResources();
     assertArray(resourcesRes.resources, "listResources", 3);
 
     const wsText = resourceText(await client.readResource({ uri: "fusebase://workspaces" }), "fusebase://workspaces");
-    const parsedWorkspaces = JSON.parse(wsText);
+    const parsedWorkspaces: unknown = JSON.parse(wsText);
     assertArray(parsedWorkspaces, "fusebase://workspaces", 1);
     assert(
-      parsedWorkspaces.some((w: any) => w.workspaceId === workspaceId),
+      parsedWorkspaces.some(w => {
+        assertObject(w, "workspace");
+        return w.workspaceId === workspaceId;
+      }),
       `Sandbox workspace ${workspaceId} should be listed by fusebase://workspaces`,
     );
 
@@ -356,6 +362,10 @@ async function main() {
       "fusebase_token_permission_catalog",
       "fusebase_gate_whoami",
       "fusebase_direct_tool_call",
+      "stage_portal_page",
+      "attach_gate_file",
+      "list_portal_blocks",
+      "get_portal_block",
     ]) {
       assert(allNames.has(expected), `Expected extended tool '${expected}' to be registered`);
     }
@@ -406,7 +416,7 @@ async function main() {
     assertString(createPageData?.id, "create_page.id");
     let pageId: string = createPageData.id;
     /** move_page may give the page a new id (COR-26): follow it and keep cleanup on the live page. */
-    const followMove = (res: any, oldId: string): string => {
+    const followMove = (res: { pageId: string }, oldId: string): string => {
       assertString(res?.pageId, "move_page.pageId");
       if (res.pageId !== oldId) {
         pagesToCleanup.delete(oldId);
@@ -479,10 +489,10 @@ async function main() {
       assertObject(page, "get_page");
       assertEqual(page.parentId, moveFolderId, "get_page.parentId after move_page into the folder");
       const folderPages = await allPages(client, workspaceId, moveFolderId);
-      assert(folderPages.some((p: any) => p.id === pageId), `list_pages (folder ${moveFolderId}) should include moved page ${pageId}`);
+      assert(folderPages.some((p) => p.id === pageId), `list_pages (folder ${moveFolderId}) should include moved page ${pageId}`);
       // The "root" listing covers the whole workspace; top-level pages are in the default (Unsorted) folder.
       const topLevel = await allPages(client, workspaceId, "default");
-      assert(!topLevel.some((p: any) => p.id === pageId), `list_pages (top level, "default") should no longer include page ${pageId} moved into a folder`);
+      assert(!topLevel.some((p) => p.id === pageId), `list_pages (top level, "default") should no longer include page ${pageId} moved into a folder`);
     });
 
     const idBeforeMoveOut = pageId;
@@ -495,9 +505,9 @@ async function main() {
       assertObject(page, "get_page");
       assertEqual(page.parentId, "default", "get_page.parentId after move_page to the top level (the default folder)");
       const topLevel = await allPages(client, workspaceId, "default");
-      assert(topLevel.some((p: any) => p.id === pageId), `list_pages (top level, "default") should include moved page ${pageId}`);
+      assert(topLevel.some((p) => p.id === pageId), `list_pages (top level, "default") should include moved page ${pageId}`);
       const folderPages = await allPages(client, workspaceId, moveFolderId);
-      assert(!folderPages.some((p: any) => p.id === pageId), `list_pages (folder ${moveFolderId}) should no longer include page ${pageId}`);
+      assert(!folderPages.some((p) => p.id === pageId), `list_pages (folder ${moveFolderId}) should no longer include page ${pageId}`);
     });
 
     const deletePageRes = await callTool(client, "delete_page", { workspaceId, pageId });
@@ -505,7 +515,7 @@ async function main() {
     await verifyWrite("delete_page", `page ${pageId} is gone (get_page not found, absent from list_pages)`, async () => {
       await assertGone(`page ${pageId}`, () => callTool(client, "get_page", { workspaceId, pageId }));
       const rootPages = await allPages(client, workspaceId);
-      assert(!rootPages.some((p: any) => p.id === pageId), `list_pages (root) should no longer include deleted page ${pageId}`);
+      assert(!rootPages.some((p) => p.id === pageId), `list_pages (root) should no longer include deleted page ${pageId}`);
     });
     pagesToCleanup.delete(pageId);
     console.log("✅ Create/append/readback (html, markdown, resource)/move/delete verified");
@@ -538,7 +548,7 @@ async function main() {
     await verifyWrite("delete_page", `app page ${appPageId} is gone (get_page not found, absent from list_pages)`, async () => {
       await assertGone(`app page ${appPageId}`, () => callTool(client, "get_page", { workspaceId, pageId: appPageId }));
       const rootPages = await allPages(client, workspaceId);
-      assert(!rootPages.some((p: any) => p.id === appPageId), `list_pages (root) should no longer include deleted app page ${appPageId}`);
+      assert(!rootPages.some((p) => p.id === appPageId), `list_pages (root) should no longer include deleted app page ${appPageId}`);
     });
     pagesToCleanup.delete(appPageId);
     console.log("✅ App page iframe embed verified");
@@ -599,15 +609,17 @@ async function main() {
         automationFoldersToCleanup.push(folderId);
         // There is no get_automation_folder; list_automation_folders is the read.
         await verifyWrite("create_automation_folder", `automation folder ${folderId} is listed with name '${folderName}'`, async () => {
-          const listed = listOf(await callTool(client, "list_automation_folders"), "list_automation_folders");
-          const stored = listed.find((f: any) => f?.id === folderId);
+          const { data: listed } = await callTool(client, "list_automation_folders");
+          assertArray(listed, "list_automation_folders.data");
+          const stored = listed.find((f) => f?.id === folderId);
           assert(stored !== undefined, `list_automation_folders should include created folder ${folderId}`);
           assertEqual(stored.displayName, folderName, "list_automation_folders[].displayName");
         });
         await callTool(client, "delete_automation_folder", { folderId });
         await verifyWrite("delete_automation_folder", `automation folder ${folderId} is no longer listed`, async () => {
-          const listed = listOf(await callTool(client, "list_automation_folders"), "list_automation_folders");
-          assert(!listed.some((f: any) => f?.id === folderId), `list_automation_folders should no longer include deleted folder ${folderId}`);
+          const { data: listed } = await callTool(client, "list_automation_folders");
+          assertArray(listed, "list_automation_folders.data");
+          assert(!listed.some((f) => f?.id === folderId), `list_automation_folders should no longer include deleted folder ${folderId}`);
         });
         automationFoldersToCleanup.splice(automationFoldersToCleanup.indexOf(folderId), 1);
       }
@@ -680,22 +692,22 @@ async function main() {
         assertEqual(detail.data.title, swarmTitle, "get_database_detail.data.title");
         assertEqual(detail.data.metadata?.description, swarmDescription, "get_database_detail.data.metadata.description");
         assertArray(detail.data.dashboards, "get_database_detail.data.dashboards", 1);
-        const dashboard = detail.data.dashboards.find((d: any) => d?.global_id === swarm.dashboardId);
+        const dashboard = detail.data.dashboards.find((d) => d?.global_id === swarm.dashboardId);
         assert(dashboard !== undefined, `get_database_detail should list swarm dashboard ${swarm.dashboardId}`);
 
         const schema = await callTool(client, "get_database_schema", { dashboardId: swarm.dashboardId, viewId: swarm.viewId });
         assertArray(schema, "get_database_schema", 3);
         const expectLabelColumn = (key: string, name: string, labels: string[]) => {
-          const col = schema.find((c: any) => c?.key === key);
+          const col = schema.find((c) => c?.key === key);
           assert(col !== undefined, `get_database_schema should contain the ${name} column (${key})`);
           assertEqual(col.name, name, `${name} column name`);
           assertEqual(col.type, "label", `${name} column type`);
           assertArray(col.labels, `${name} column labels`);
-          assertEqual(JSON.stringify(col.labels.map((l: any) => l.name)), JSON.stringify(labels), `${name} column label names`);
+          assertEqual(JSON.stringify(col.labels.map((l) => l.name)), JSON.stringify(labels), `${name} column label names`);
         };
         expectLabelColumn(swarm.statusColumnKey, "Status", ["Backlog", "In Progress", "Review", "Done"]);
         expectLabelColumn(swarm.roleColumnKey, "Role", ["agent-pm", "agent-architect", "agent-dev", "agent-qa", "agent-review", "agent-devops"]);
-        const auditCol = schema.find((c: any) => c?.key === swarm.auditColumnKey);
+        const auditCol = schema.find((c) => c?.key === swarm.auditColumnKey);
         assert(auditCol !== undefined, `get_database_schema should contain the Audit Log column (${swarm.auditColumnKey})`);
         assertEqual(auditCol.name, "Audit Log", "Audit Log column name");
 
@@ -720,7 +732,7 @@ async function main() {
 
     const agents = await callTool(client, "list_agents");
     assertArray(agents, "list_agents");
-    const agent = agents.find((a: any) => typeof a?.globalId === "string" && a.globalId.length > 0);
+    const agent = agents.find((a) => typeof a?.globalId === "string" && a.globalId.length > 0);
     if (!agent) {
       skip("get_agent_public_profile / list_ai_agent_threads", "org has no AI agents configured");
     } else {
@@ -786,7 +798,8 @@ async function main() {
     console.log("\n── 13. Task time tracking ──");
     const taskListsRes = await callTool(client, "list_task_lists", { workspaceId });
     // Live shape: { taskLists: [...], tasks, notes, labels, ... }
-    const taskLists = listOf(taskListsRes?.taskLists ?? taskListsRes, "list_task_lists");
+    const taskLists = taskListsRes.taskLists;
+    assertArray(taskLists, "list_task_lists.taskLists");
     if (taskLists.length === 0) {
       skip("get_task_time_tracking", `sandbox workspace ${workspaceId} has no task list to create a test task in`);
     } else {
@@ -806,7 +819,7 @@ async function main() {
         "create_task",
         `task ${taskId} exists in task list ${taskListId} with title '${taskTitle}'`,
         async () => {
-          const stored = (await allTasks(client, workspaceId)).find((t: any) => isTask(t, taskId));
+          const stored = (await allTasks(client, workspaceId)).find((t) => isTask(t, taskId));
           assert(stored !== undefined, `search_tasks should find created task ${taskId}`);
           assertEqual(stored.title, taskTitle, "search_tasks[].title");
           assertEqual(stored.taskListId, taskListId, "search_tasks[].taskListId");
@@ -823,7 +836,7 @@ async function main() {
         `task ${taskId} no longer appears in search_tasks`,
         async () => {
           const tasks = await allTasks(client, workspaceId);
-          assert(!tasks.some((t: any) => isTask(t, taskId)), `search_tasks should no longer find deleted task ${taskId}`);
+          assert(!tasks.some((t) => isTask(t, taskId)), `search_tasks should no longer find deleted task ${taskId}`);
         },
         { timeoutMs: 30_000 },
       );

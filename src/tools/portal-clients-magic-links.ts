@@ -1,10 +1,10 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { errorResult, namedResult } from "./helpers.js";
 
-export function registerPortalClientsMagicLinksTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerPortalClientsMagicLinksTools(server: McpServer, getClient: ClientProvider): void {
   // === Portal Clients & Magic Links ===
 
   registerAnnotatedTool(server,
@@ -15,14 +15,10 @@ export function registerPortalClientsMagicLinksTools(server: McpServer, getClien
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ portalId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const clients = await client.listPortalClients(portalId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(clients, null, 2) },
-          ],
-        };
+        return namedResult(clients, "clients");
       } catch (error) {
         return errorResult(error);
       }
@@ -31,22 +27,22 @@ export function registerPortalClientsMagicLinksTools(server: McpServer, getClien
 
   registerAnnotatedTool(server,
     "invite_portal_client",
-    "Invite a client through Gate and return a portal magic link. Requires an explicit choice of full or shared-only access. Refuses to change an existing non-client organization role. Link creation does not confirm email delivery.",
+    "Invite a client through Gate. This may send email. The response can contain a private sign-in link or a null link. Requires an explicit choice of full or shared-only access. Refuses to change an existing non-client organization role. Link creation does not confirm email delivery.",
     {
       portalId: z.string().describe("Portal ID to invite the client to"),
-      email: z.string().describe("Client's email address"),
+      email: z.string().trim().pipe(z.email()).describe("Client's email address"),
       name: z.string().optional().describe("Client's full name"),
       isFullAccess: z.boolean().describe("Explicit access choice: true for all portal pages, false for shared/public pages only"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ portalId, email, name, isFullAccess, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.invitePortalClient(portalId, email, name, { isFullAccess });
+        // A complete invitation may carry a private link. Only expose that link once.
         return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
+          structuredContent: { portalId, userId: result.userId, hasSignInLink: Boolean(result.magicLink), isFullAccess },
+          content: [{ type: "text" as const, text: JSON.stringify(result) }],
         };
       } catch (error) {
         return errorResult(error);
@@ -59,18 +55,16 @@ export function registerPortalClientsMagicLinksTools(server: McpServer, getClien
     "Generate a passwordless portal access link for an existing portal member. Requires Gate for membership verification and a session cookie for link creation. Does not confirm email delivery; use the returned expiry if present.",
     {
       portalId: z.string().describe("Portal ID"),
-      email: z.string().describe("Client's email address"),
+      email: z.string().trim().pipe(z.email()).describe("Client's email address"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ portalId, email, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.getPortalMagicLink(portalId, email);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        // Keep the sign-in URL in a single channel.
+        return { structuredContent: { portalId, delivery: "text" },
+          content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }] };
       } catch (error) {
         return errorResult(error);
       }

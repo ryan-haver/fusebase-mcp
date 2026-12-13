@@ -1,5 +1,20 @@
 # FuseBase upstream compatibility review
 
+## December 12, 2026 contract review
+
+Reviewed public documentation, published type declarations and the operation catalog and prompts visible to one account. This review used read-only discovery. It made no upstream test writes. The [connection guide](TOKEN-ROUTES.md) describes how the [local tool catalog](TOOLS.md) maps to these interfaces.
+
+| Interface | Evidence and scope |
+| --- | --- |
+| Gate | The configured account exposed 225 operations. The [MCP guide](https://thefusebase.com/guides/fusebase-ai/connect-external-ai-agents-to-fusebase-with-mcp/) covers authentication and access. The [Gate SDK 2.34.1](https://www.npmjs.com/package/@fusebase/fusebase-gate-sdk/v/2.34.1) contains native Markdown note methods missing from this account's catalog. Those routes are opt-in and fixture-tested. Gate discovery covered organization group membership and workspace assignments, public multipart uploads, classic note attachments, portal draft additions, SQL row counts, revisions and checkpoints. The native Markdown attachment method also depends on tenant support. |
+| Dashboards | 28 operations were visible. Reviewed [MCP setup](https://thefusebase.com/guides/mcp/), operation schemas and domain prompts for calls, tables, views, cells and relations. The [Dashboards SDK 1.34.10-sdk.2](https://www.npmjs.com/package/@fusebase/dashboard-service-sdk/v/1.34.10-sdk.2) also documents compact and expanded listing, repeated query keys, saved view filters and client-supplied row IDs. Use the separate dashboard-wide row index to find rows without cells. The representation assignment operation appears in discovery despite narrower domain guidance. Verify availability in the target tenant. |
+| Sites and CLI | Reviewed the [Sites and agents guide](https://thefusebase.com/guides/fusebase-sites/managing-fusebase-sites-with-ai-agents-quick-guide/) and [CLI document guide](https://thefusebase.com/guides/fusebase-vibe-code/fusebase-cli-and-working-with-notes-documents/). The separate managed application and CLI installation were left unchanged. |
+| Protocol | Migrated [TypeScript SDK v1 to v2](https://ts.sdk.modelcontextprotocol.io/v2/migration/upgrade-to-v2.html). The locked server and client packages are 2.5.0. The Node adapter is 2.1.2. Read-only verification with this client negotiated `2025-11-25` independently for both Gate and Dashboards, returning the counts above. The server also accepts [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog). See [MCP v2 features](MCP-V2.md) for differences. |
+
+The server now separates gateway transport, connection discovery, note and directory operations, Dashboard reads and writes, SQL validation, attachments, diagnostics and policy. The [operator guide](OPERATIONS.md) covers the deployed defaults. For evidence of actual sandbox activity, use [dated live results](LIVE-VALIDATION.md) and retain the corresponding source identity.
+
+## November 2, 2026 snapshot
+
 Reviewed November 2, 2026 against official release sources and read-only live MCP discovery. These are observations for the configured account, not a claim that every advertised capability works with every token.
 
 ## Project structure

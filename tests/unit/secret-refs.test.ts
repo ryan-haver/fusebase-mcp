@@ -3,7 +3,7 @@
  * remove the variable instead of leaving the literal reference to be sent as a token.
  */
 import { describe, expect, it, vi } from "vitest";
-import { loadOnePasswordEnvironment, resolveSecretReferences } from "../../src/secret-refs.js";
+import { configureSecrets, loadOnePasswordEnvironment, resolveSecretReferences } from "../../src/secret-refs.js";
 
 describe("loadOnePasswordEnvironment", () => {
   const quiet = () => vi.spyOn(console, "error").mockImplementation(() => {});
@@ -53,8 +53,42 @@ describe("loadOnePasswordEnvironment", () => {
     const loaded = await loadOnePasswordEnvironment(env, { fetch: async () => { throw new Error("forbidden"); } });
     spy.mockRestore();
     expect(loaded).toEqual([]);
-    expect(errors.join("\n")).toMatch(/Could not load 1Password Environment env123 \(forbidden\)/);
+    expect(errors.join("\n")).toMatch(/Could not load 1Password Environment/);
+    expect(errors.join("\n")).not.toContain("env123");
     expect(errors.join("\n")).not.toContain("ops_secret_token");
+  });
+});
+
+describe("startup with external settings", () => {
+  it("resolves the configured environment and only the server's references", async () => {
+    const env: NodeJS.ProcessEnv = {
+      FUSEBASE_OP_ENVIRONMENT_ID: "fixture", FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN: "op://v/account/token",
+      UNRELATED_SETTING: "op://v/other/token", FUSEBASE_HOST: "explicit.invalid", MCP_TRANSPORT: "stdio",
+    };
+    const read = vi.fn((ref: string) => ref.includes("account") ? "account-token" : "value");
+    const fetch = vi.fn(async () => [
+      { name: "FUSEBASE_HOST", value: "from-manager.invalid" }, { name: "FUSEBASE_GATE_TOKEN", value: "op://v/gate/token" },
+      { name: "MCP_TRANSPORT", value: "http" }, { name: "OTHER_SETTING", value: "ignored" },
+    ]);
+    await configureSecrets(env, new Set(["MCP_TRANSPORT"]), read, fetch);
+    expect(fetch).toHaveBeenCalledWith("fixture", "account-token");
+    expect(read.mock.calls.map(call => call[0])).toEqual(["op://v/account/token", "op://v/gate/token"]);
+    expect(env.FUSEBASE_HOST).toBe("explicit.invalid");
+    expect(env.MCP_TRANSPORT).toBe("http");
+    expect(env.OTHER_SETTING).toBeUndefined();
+  });
+
+  it("does not continue to stored credentials or defaults on a failed configured source", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const read = () => { throw new Error("synthetic private diagnostic"); };
+      await expect(configureSecrets({ FUSEBASE_GATE_TOKEN: "op://private/ref/value" }, new Set(), read)).rejects.toThrow(/FUSEBASE_GATE_TOKEN/);
+      await expect(configureSecrets({ FUSEBASE_OP_ENVIRONMENT_ID: "private-id" }, new Set(), read)).rejects.toThrow(/unavailable/);
+      await expect(configureSecrets({
+        FUSEBASE_OP_ENVIRONMENT_ID: "private-id", FUSEBASE_OP_SERVICE_ACCOUNT_TOKEN: "token",
+      }, new Set(), read, async () => { throw new Error("synthetic private diagnostic"); })).rejects.toThrow(/unavailable/);
+      expect(JSON.stringify(spy.mock.calls)).not.toMatch(/private|synthetic/);
+    } finally { spy.mockRestore(); }
   });
 });
 

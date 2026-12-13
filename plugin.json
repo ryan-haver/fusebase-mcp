@@ -1,0 +1,43 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "fusebase",
+  "version": "3.0.0-beta.2",
+  "description": "Search FuseBase pages, read notes and inspect database rows with an independent, read-only community plugin.",
+  "keywords": [
+    "fusebase",
+    "mcp",
+    "search",
+    "documents",
+    "databases",
+    "collaboration"
+  ],
+  "author": {
+    "name": "Ryan Haver",
+    "url": "https://github.com/ryan-haver"
+  },
+  "homepage": "https://github.com/ryan-haver/fusebase-mcp",
+  "repository": "https://github.com/ryan-haver/fusebase-mcp",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "FuseBase MCP",
+        "shortDescription": "Search workspace pages and read tables",
+        "longDescription": "Search FuseBase pages, read notes and inspect database rows with an independent, read-only community plugin.",
+        "developerName": "Ryan Haver",
+        "category": "Productivity",
+        "capabilities": [
+          "Read"
+        ],
+        "websiteURL": "https://github.com/ryan-haver/fusebase-mcp",
+        "defaultPrompt": [
+          "Find onboarding pages in FuseBase and summarize the one I choose.",
+          "Show the columns in a FuseBase table before reading its rows."
+        ],
+        "brandColor": "#006E6B",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}

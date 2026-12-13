@@ -24,16 +24,16 @@ runSuite("Automation execution validation", async () => {
     deleted = true;
     await verifyWrite("delete_automation_flow", "QA flow and its runs are absent after deletion", async () => {
       const flows = await callTool(client, "list_automation_flows");
-      assert(!(flows.data ?? flows).some((f: any) => f.id === flowId), "deleted QA flow must be absent");
+      assert(!(Array.isArray(flows) ? flows : flows.data).some((f) => f.id === flowId), "deleted QA flow must be absent");
       const runs = await callTool(client, "list_flow_runs", { limit: 100 });
-      assert(!(runs.data ?? runs).some((r: any) => r.flowId === flowId), "deleted QA flow runs must be absent");
+      assert(!(Array.isArray(runs) ? runs : runs.data).some((r) => r.flowId === flowId), "deleted QA flow runs must be absent");
     });
   } finally {
     try {
       if (flowId && !deleted) await duringCleanup(async () => {
         await callTool(client, "delete_automation_flow", { flowId });
         const flows = await callTool(client, "list_automation_flows");
-        assert(!(flows.data ?? flows).some((f: any) => f.id === flowId), "QA flow cleanup must be confirmed");
+        assert(!(Array.isArray(flows) ? flows : flows.data).some((f) => f.id === flowId), "QA flow cleanup must be confirmed");
       });
     } finally { await client.close(); }
   }

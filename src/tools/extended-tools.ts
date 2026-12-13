@@ -1,5 +1,5 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { FusebaseClient } from "../client.js";
+import type { McpServer } from "@modelcontextprotocol/server";
+import type { ClientProvider } from "../client.js";
 import { registerLabelsTools } from "./labels.js";
 import { registerOrganizationTools } from "./organization.js";
 import { registerCommentsTools } from "./comments.js";
@@ -25,7 +25,7 @@ import { registerFusebasePostgresqlGateIsolatedSqlStoresTools } from "./fusebase
 import { registerFusebaseWorkFirecrawlN8nIntegrationsTools } from "./fusebase-work-firecrawl-n8n-integrations.js";
 import { registerGateTokenDirectMcpBridgeToolsTools } from "./gate-token-direct-mcp-bridge-tools.js";
 
-export function registerExtendedTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerExtendedTools(server: McpServer, getClient: ClientProvider): void {
   registerLabelsTools(server, getClient);
   registerOrganizationTools(server, getClient);
   registerCommentsTools(server, getClient);

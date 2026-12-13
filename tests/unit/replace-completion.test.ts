@@ -1,13 +1,17 @@
-/**
- * CON-10: a replace deletes only the blocks in the copy of the page it received. Blocks that
- * reached the server without being in that copy (e.g. a just-confirmed append) survived the
- * replace; found live by the write-verification suite. The writer now re-reads the page after
- * a replace and removes top-level blocks it didn't write.
- */
+/** Replace verification must preserve concurrent writes, including on stale replicas. */
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addBlocksToDoc, composeUpdate, foreignRootBlocks, removeRootBlocks } from "../../src/yjs-ws-writer.js";
+import { pageContentHash } from "../../src/content-hash.js";
+import { decodeYDocToHtml } from "../../src/yjs-html-decoder.js";
+import { htmlToMarkdown } from "../../src/tools/helpers.js";
+import { addBlocksToDoc, assertContentUnchanged, composeUpdate, ConfirmedPageCache, verifyReplacement } from "../../src/yjs-ws-writer.js";
 import { markdownToSchema } from "../../src/markdown-parser.js";
+
+function clearDoc(doc: Y.Doc): void {
+  const roots = doc.getArray("rootChildren");
+  roots.delete(0, roots.length);
+  doc.getMap("blocks").clear();
+}
 
 function textOf(doc: Y.Doc): string {
   const blocks = doc.getMap("blocks");
@@ -17,7 +21,7 @@ function textOf(doc: Y.Doc): string {
 }
 
 describe("replace completion (CON-10)", () => {
-  it("removes blocks the replacing writer never saw", () => {
+  it("reports a conflict and preserves blocks the replacing writer never saw", () => {
     // Server copy: original content, then an append from another connection.
     const server = new Y.Doc();
     addBlocksToDoc(server, markdownToSchema("# Original Header\n\nOriginal body."));
@@ -44,31 +48,54 @@ describe("replace completion (CON-10)", () => {
     expect(textOf(server)).not.toContain("Original Header");
     expect(textOf(server)).toContain("987654");
 
-    const foreign = foreignRootBlocks(server, own);
-    expect(foreign.length).toBeGreaterThan(0);
-    server.transact(() => removeRootBlocks(server, foreign));
-
-    expect(foreignRootBlocks(server, own)).toEqual([]);
-    expect(textOf(server)).not.toContain("987654");
+    const state = Y.encodeStateAsUpdate(server);
+    expect(verifyReplacement(server, own)).toEqual({ success: false, error: expect.stringContaining("Concurrent edits") });
+    expect(Y.encodeStateAsUpdate(server)).toEqual(state);
+    expect(textOf(server)).toContain("987654");
     expect(textOf(server)).toContain("Replaced");
     expect(textOf(server)).toContain("New body.");
   });
 
-  it("removes nested blocks under a removed block", () => {
+  it("checks the order, presence and contents of the block map without another write", () => {
     const doc = new Y.Doc();
-    addBlocksToDoc(doc, [{ type: "toggle", summary: [{ text: "Toggle" }], children: [{ type: "paragraph", children: [{ text: "Inside" }] }] }]);
+    addBlocksToDoc(doc, markdownToSchema("# First\n\nSecond"));
     const ids = doc.getArray<string>("rootChildren").toArray();
-    const before = doc.getMap("blocks").size;
-    expect(before).toBeGreaterThan(1);
-    doc.transact(() => removeRootBlocks(doc, ids));
-    expect(doc.getArray("rootChildren").length).toBe(0);
-    expect(doc.getMap("blocks").size).toBe(0);
+    expect(verifyReplacement(doc, ids).success).toBe(true);
+    expect(verifyReplacement(doc, ids.slice().reverse()).success).toBe(false);
+    expect(verifyReplacement(doc, [...ids, "missing"]).success).toBe(false);
+    expect(verifyReplacement(doc, []).success).toBe(false);
+    doc.getMap("blocks").delete(ids[0]);
+    expect(verifyReplacement(doc, ids).success).toBe(false);
+    expect(verifyReplacement(new Y.Doc(), []).success).toBe(true);
   });
 
-  it("finds nothing when the page holds only the replace's blocks", () => {
+  it.each(["html", "markdown"] as const)("checks a %s content hash against the merged snapshot", (hashFormat) => {
     const doc = new Y.Doc();
-    addBlocksToDoc(doc, markdownToSchema("# Only mine"));
-    expect(foreignRootBlocks(doc, doc.getArray<string>("rootChildren").toArray())).toEqual([]);
+    addBlocksToDoc(doc, markdownToSchema("# Before\n\nParagraph 🐦"));
+    const html = decodeYDocToHtml(doc);
+    const expectedContentHash = pageContentHash(hashFormat === "html" ? html : htmlToMarkdown(html));
+    const guard = () => assertContentUnchanged(doc, { hashFormat, expectedContentHash });
+    expect(guard).not.toThrow();
+    const changed = new Y.Doc();
+    Y.applyUpdate(changed, Y.encodeStateAsUpdate(doc));
+    addBlocksToDoc(changed, markdownToSchema("Edited."));
+    expect(() => composeUpdate(doc, Y.encodeStateAsUpdate(changed), guard)).toThrow(/No update sent/);
+    expect(textOf(doc)).toContain("Edited.");
+  });
+
+  it("limits both the number and total size of cached confirmations", () => {
+    const cache = new ConfirmedPageCache(2, 4);
+    cache.remember("a", new Uint8Array(1));
+    cache.remember("b", new Uint8Array(2));
+    cache.remember("a", new Uint8Array(1));
+    cache.remember("c", new Uint8Array(1));
+    expect(cache.get("b")).toBeUndefined();
+    expect(cache.get("a")).toHaveLength(1);
+    cache.remember("c", new Uint8Array(4));
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.get("c")).toHaveLength(4);
+    cache.remember("c", new Uint8Array(5));
+    expect(cache.get("c")).toBeUndefined();
   });
 
   it("a delete-only update leaves the clock unchanged but carries a delete set (so it must still be sent)", () => {
@@ -77,7 +104,7 @@ describe("replace completion (CON-10)", () => {
     const writer = new Y.Doc();
     Y.applyUpdate(writer, Y.encodeStateAsUpdate(server));
     const before = Y.encodeStateVector(writer);
-    writer.transact(() => removeRootBlocks(writer, writer.getArray<string>("rootChildren").toArray()));
+    writer.transact(() => clearDoc(writer));
     const diff = Y.encodeStateAsUpdate(writer, before);
     expect(Y.decodeStateVector(Y.encodeStateVector(writer)).get(writer.clientID) ?? 0).toBe(0);
     expect(Y.decodeUpdate(diff).ds.clients.size).toBeGreaterThan(0);
@@ -134,7 +161,7 @@ describe("replace completion (CON-10)", () => {
       // Another client deletes everything after our append.
       const other = new Y.Doc();
       Y.applyUpdate(other, Y.encodeStateAsUpdate(fresh));
-      other.transact(() => removeRootBlocks(other, other.getArray<string>("rootChildren").toArray()));
+      other.transact(() => clearDoc(other));
       Y.applyUpdate(fresh, Y.encodeStateAsUpdate(other));
       const writer = new Y.Doc();
       Y.applyUpdate(writer, Y.encodeStateAsUpdate(fresh));

@@ -1,10 +1,11 @@
 import { registerAnnotatedTool } from "./registry.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FusebaseClient } from "../client.js";
-import { errorResult } from "./helpers.js";
+import type { ClientProvider } from "../client.js";
+import { checkpointStore, inspectSqlStore, migrationBundle, sqlFilterFields } from "../isolated-sql.js";
+import { jsonResult, errorResult, jsonResponse } from "./helpers.js";
 
-export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: McpServer, getClient: (profile?: string) => FusebaseClient): void {
+export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: McpServer, getClient: ClientProvider): void {
   // === FuseBase PostgreSQL (Gate Isolated SQL Stores) ===
 
   registerAnnotatedTool(server,
@@ -15,14 +16,10 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ orgId, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.listIsolatedStores(orgId);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result, "stores");
       } catch (error) {
         return errorResult(error);
       }
@@ -33,21 +30,19 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
     "create_isolated_store",
     "Provision a new isolated PostgreSQL database in the organization via FuseBase Gate.",
     {
-      alias: z.string().describe("Database alias (identifier for app or workflow)"),
+      sourceType: z.string().trim().min(1).optional().describe("Store owner type, commonly app. Provide with sourceId."),
+      sourceId: z.string().trim().min(1).optional().describe("Application identifier for tokens with multiple app scopes. Provide with sourceType."),
+      alias: z.string().trim().min(1).describe("Database alias (identifier for app or workflow)"),
       engine: z.string().optional().default("postgres").describe("Database engine (default: 'postgres')"),
       storeType: z.string().optional().default("sql").describe("Store type (default: 'sql')"),
       orgId: z.string().optional().describe("Organization ID (defaults to active org)"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ alias, engine, storeType, orgId, profile }) => {
-      const client = getClient(profile);
+    async ({ alias, engine, storeType, orgId, sourceType, sourceId, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.createIsolatedStore(alias, { engine, storeType, orgId });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.createIsolatedStore(alias, { engine, storeType, orgId, sourceType, sourceId });
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -65,14 +60,10 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ storeId, sql, params, stage, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.queryIsolatedStoreSql(storeId, sql, params, stage);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -91,14 +82,11 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ storeId, sql, params, stage, confirm, profile }) => {
-      const client = getClient(profile);
+      if (!confirm) return errorResult("Review the statement and target stage, then set confirm=true to execute this SQL write.");
+      const client = await getClient(profile);
       try {
         const result = await client.executeIsolatedStoreSql(storeId, sql, params, stage, confirm);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -111,22 +99,18 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
     {
       storeId: z.string().describe("Isolated store ID"),
       table: z.string().describe("Table name"),
-      where: z.record(z.string(), z.unknown()).optional().describe("Filter conditions as { column: value }"),
-      limit: z.number().optional().default(100).describe("Max rows to return (default: 100, max: 500)"),
-      offset: z.number().optional().default(0).describe("Row offset for pagination"),
+      ...sqlFilterFields,
+      limit: z.number().int().min(1).max(500).default(100).describe("Max rows to return (default: 100, max: 500)"),
+      offset: z.number().int().nonnegative().default(0).describe("Row offset for pagination"),
       order: z.array(z.string()).optional().describe("Sort columns (e.g. ['created_at DESC'])"),
       stage: z.enum(["dev", "prod"]).optional().default("prod").describe("Database stage ('prod' or 'dev')"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
-    async ({ storeId, table, where, limit, offset, order, stage, profile }) => {
-      const client = getClient(profile);
+    async ({ storeId, table, where, filters, limit, offset, order, stage, profile }) => {
+      const client = await getClient(profile);
       try {
-        const result = await client.selectIsolatedStoreSqlRows(storeId, table, { where, limit, offset, order, stage });
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        const result = await client.selectIsolatedStoreSqlRows(storeId, table, { where, filters, limit, offset, order, stage });
+        return jsonResponse(result, "rows");
       } catch (error) {
         return errorResult(error);
       }
@@ -144,14 +128,10 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ storeId, table, row, stage, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.insertIsolatedStoreSqlRow(storeId, table, row, stage);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -164,19 +144,15 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
     {
       storeId: z.string().describe("Isolated store ID"),
       table: z.string().describe("Table name"),
-      rows: z.array(z.record(z.string(), z.unknown())).describe("Array of row objects to insert"),
+      rows: z.array(z.record(z.string(), z.unknown())).min(1).describe("Nonempty rows with the same set of columns in each"),
       stage: z.enum(["dev", "prod"]).describe("Database stage to write to: 'dev' or 'prod'. Required so writes never reach production by default."),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ storeId, table, rows, stage, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.batchInsertIsolatedStoreSqlRows(storeId, table, rows, stage);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result);
       } catch (error) {
         return errorResult(error);
       }
@@ -192,45 +168,116 @@ export function registerFusebasePostgresqlGateIsolatedSqlStoresTools(server: Mcp
       profile: z.string().optional().describe("Agent profile to use for authentication"),
     },
     async ({ storeId, stage, profile }) => {
-      const client = getClient(profile);
+      const client = await getClient(profile);
       try {
         const result = await client.listIsolatedStoreSqlTables(storeId, stage);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
+        return jsonResponse(result, "tables");
       } catch (error) {
         return errorResult(error);
       }
+    },
+  );
+
+  const selectedStore = {
+    storeId: z.string().trim().min(1).describe("Store ID from list_isolated_stores"),
+    profile: z.string().optional().describe("Named authentication profile"),
+  };
+  const selectedStage = {
+    ...selectedStore, stage: z.enum(["dev", "prod"]).describe("Stage from list_isolated_store_stages"),
+  };
+  const inspect = async (profile: string | undefined, storeId: string, action: Parameters<typeof inspectSqlStore>[3]) => {
+    const client = await getClient(profile);
+    return jsonResult(await inspectSqlStore(client.gateBridge?.hasGate ? client.gateBridge : undefined, client.organizationId, storeId, action));
+  };
+
+  registerAnnotatedTool(server,
+    "list_isolated_store_stages",
+    "List the existing dev and prod stages for a Gate store, with status and timestamps. This never initializes a stage.",
+    selectedStore, async ({ storeId, profile }) => inspect(profile, storeId, { type: "stages" }),
+  );
+
+  registerAnnotatedTool(server,
+    "get_isolated_sql_stats",
+    "Get table names, row counts, column counts and byte estimates for a Gate stage. Use describe_isolated_sql_table for one table.",
+    { ...selectedStage, includeColumns: z.boolean().default(false).describe("Also return column metadata for every table") },
+    async ({ storeId, stage, profile, includeColumns }) => inspect(profile, storeId, { type: "stats", stage, includeColumns }),
+  );
+
+  registerAnnotatedTool(server,
+    "describe_isolated_sql_table",
+    "Read column names, PostgreSQL types, nullability, default values and position for a single Gate table.",
+    { ...selectedStage, table: z.string().trim().min(1).describe("Exact table name from list_isolated_sql_tables") },
+    async ({ storeId, stage, profile, table }) => inspect(profile, storeId, { type: "table", stage, tableName: table }),
+  );
+
+  registerAnnotatedTool(server,
+    "count_isolated_sql_rows",
+    "Count filtered rows in a Gate SQL table without returning cell values. Use the same conditions as select_isolated_sql_rows.",
+    {
+      ...selectedStage, table: z.string().trim().min(1).describe("Table name from list_isolated_sql_tables"),
+      ...sqlFilterFields,
+    },
+    async ({ storeId, stage, profile, table, ...conditions }) =>
+      inspect(profile, storeId, { type: "count", stage, tableName: table, conditions }),
+  );
+
+  registerAnnotatedTool(server,
+    "list_isolated_store_revisions",
+    "Read checkpoints and promotions for one Gate stage, newest first. Returns revision IDs and snapshot availability. Never returns provider references or metadata.",
+    {
+      ...selectedStage,
+      limit: z.number().int().min(1).max(100).default(20).describe("Maximum revisions per page"),
+      offset: z.number().int().nonnegative().default(0).describe("Previous nextOffset, or 0 to start"),
+    },
+    async ({ storeId, stage, profile, limit, offset }) => inspect(profile, storeId, { type: "revisions", stage, limit, offset }),
+  );
+
+  registerAnnotatedTool(server,
+    "create_isolated_store_checkpoint",
+    "Record a named Gate revision before a planned change. PostgreSQL can create a physical snapshot and consume storage. Check hasSnapshot, then verify the revision in list_isolated_store_revisions.",
+    {
+      ...selectedStage,
+      label: z.string().trim().min(1).describe("A descriptive checkpoint label, without sensitive data"),
+      confirm: z.literal(true).describe("Set true after confirming the store, stage and storage impact"),
+    },
+    async ({ storeId, stage, profile, label }) => {
+      const client = await getClient(profile);
+      return jsonResult(await checkpointStore(client.gateBridge?.hasGate ? client.gateBridge : undefined, client.organizationId, storeId, stage, label));
+    },
+  );
+
+  const migrationFields = {
+    storeId: z.string().min(1).describe("Isolated store ID"),
+    bundle: migrationBundle.describe("The full ordered migration bundle with positive versions, names, SQL and stable checksums."),
+    stage: z.enum(["dev", "prod"]).describe("Target stage. Always select it explicitly."),
+    expectedLastAppliedVersion: z.number().int().positive().nullable().optional()
+      .describe("Expected journal version from the last status read. Set null to require an empty journal."),
+    expectedLastAppliedChecksum: z.string().trim().min(1).nullable().optional()
+      .describe("Expected last migration checksum from the same status read."),
+    profile: z.string().optional().describe("Agent profile to use for authentication"),
+  };
+  registerAnnotatedTool(server,
+    "get_isolated_sql_migration_status",
+    "Compare a migration bundle with a Gate store journal. Returns pending changes, drift information, and the version and checksum to pin a subsequent apply. Does not execute SQL.",
+    migrationFields,
+    async ({ storeId, bundle, stage, profile, ...lock }) => {
+      const client = await getClient(profile);
+      return jsonResult(await client.getIsolatedStoreSqlMigrationStatus(storeId, bundle, stage, lock));
     },
   );
 
   registerAnnotatedTool(server,
     "apply_isolated_sql_migrations",
-    "Apply a DDL schema migration bundle to a FuseBase PostgreSQL Isolated Store.",
+    "Preview an ordered migration bundle. To apply, first review get_isolated_sql_migration_status, then send the same bundle with dryRun=false and confirm=true.",
     {
-      storeId: z.string().describe("Isolated store ID"),
-      bundle: z.record(z.string(), z.unknown()).describe("Migration bundle with optional bundleVersion and migrations array; each entry requires integer version, name, checksum and sql."),
-      stage: z.enum(["dev", "prod"]).describe("Database stage to migrate: 'dev' or 'prod'. Required so migrations never reach production by default; run with dryRun first."),
-      dryRun: z.boolean().optional().default(false).describe("Validate without applying (dry run)"),
-      confirm: z.boolean().optional().default(false).describe("Gate confirmation, required even for dry runs: set true only after reviewing migration status and obtaining authorization for this store, stage and bundle."),
-      profile: z.string().optional().describe("Agent profile to use for authentication"),
+      ...migrationFields,
+      dryRun: z.boolean().default(true).describe("Validate without applying by default. Set false for an authorized change."),
+      confirm: z.boolean().default(false).describe("Set true after reviewing the target and changes. Gate may also require confirmation for previews."),
     },
-    async ({ storeId, bundle, stage, dryRun, confirm, profile }) => {
-      const client = getClient(profile);
-      try {
-        const result = await client.applyIsolatedStoreSqlMigrations(storeId, bundle, stage, dryRun, confirm);
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(result, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return errorResult(error);
-      }
+    async ({ storeId, bundle, stage, dryRun, confirm, profile, ...lock }) => {
+      if (!dryRun && !confirm) return errorResult("Applying a migration requires confirm=true after reviewing the preview.");
+      const client = await getClient(profile);
+      return jsonResult({ ...await client.applyIsolatedStoreSqlMigrations(storeId, bundle, stage, dryRun, confirm, lock) });
     },
   );
-
-
 }

@@ -3,7 +3,7 @@
  * and no test figures (those come from real runs on the status dashboard).
  */
 import { describe, expect, it } from "vitest";
-import { startServer } from "./helpers/server.js";
+import { startServer, testProtocol } from "./helpers/server.js";
 
 async function readStatus(tier: "core" | "all") {
   const srv = await startServer(undefined, { tier });
@@ -20,6 +20,7 @@ describe("fusebase://status", () => {
   it("reports the tool counts the server actually registers", async () => {
     const all = await readStatus("all");
     const core = await readStatus("core");
+    expect(all.status.mcp).toMatchObject({ sdk: { server: expect.stringMatching(/^2\./) }, protocolVersion: testProtocol });
     expect(all.status.totalTools).toBe(all.toolCount);
     expect(all.status.coreTools).toBe(core.toolCount);
     expect(all.status.extendedTools).toBe(all.toolCount - core.toolCount);

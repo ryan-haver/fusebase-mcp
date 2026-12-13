@@ -22,7 +22,7 @@ import { confirmNotFound } from "./lib/harness.js";
  * FUSEBASE_TEST_SEND_EMAIL=1 and FUSEBASE_TEST_INVITE_EMAIL are set.
  */
 
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/client";
 import {
   assert,
   assertArray,
@@ -48,6 +48,8 @@ import {
 } from "./lib/harness.js";
 import * as path from "path";
 import { createHash } from "node:crypto";
+import type { FusebaseTask } from "../../src/types.js";
+import type { ListedFolder } from "./lib/tool-results.js";
 import { validateCliDeclarations } from "./lib/cli-fixture.js";
 import { verifyExecutableAutomation } from "./lib/automation-fixture.js";
 import { verifyExecutableAgent } from "./lib/agent-fixture.js";
@@ -56,7 +58,7 @@ import { verifyExecutableAgent } from "./lib/agent-fixture.js";
 
 /** Patterns identifying an optional capability that is absent for this org / environment. */
 const GATE_UNAVAILABLE =
-  /requires Gate MCP bridge|FUSEBASE_GATE_TOKEN|No token configured|not configured with any tokens|\b(402|403)\b|forbidden|not enabled|premium|upgrade/i;
+  /requires Gate (?:MCP bridge|with portals\.write)|requires a Gate token|FUSEBASE_GATE_TOKEN|No token configured|not configured with any tokens|\b(402|403)\b|forbidden|not enabled|premium|upgrade/i;
 const AUTOMATION_UNAVAILABLE = /\b(402|403)\b|forbidden|not enabled|not available|premium|upgrade|\bplan\b/i;
 
 const SANDBOX_STORE_ALIAS = "qa-val-store";
@@ -110,7 +112,7 @@ async function cleanup(what: string, fn: () => Promise<unknown>): Promise<void> 
 }
 
 /** Tools like fusebase_post_comment return "<status line>\n<json>". */
-function parseTrailingJson(text: unknown, field: string, statusPrefix: string): any {
+function parseTrailingJson(text: unknown, field: string, statusPrefix: string): unknown {
   assertString(text, field);
   assertIncludes(text, statusPrefix, field);
   const nl = text.indexOf("\n");
@@ -151,11 +153,11 @@ async function expectPageGone(client: Client, workspaceId: string, pageId: strin
   if (res.gone) return;
   const listed = await callTool(client, "list_pages", { workspaceId, folderId, limit: 1000 });
   assertArray(listed?.pages, "list_pages.pages");
-  assert(!listed.pages.some((p: any) => p.id === pageId), `Deleted page ${pageId} is still readable and still listed in folder '${folderId}'`);
+  assert(!listed.pages.some((p) => p.id === pageId), `Deleted page ${pageId} is still readable and still listed in folder '${folderId}'`);
 }
 
 /** Rows of a database view (up to 200). */
-async function readRows(client: Client, dashboardId: string, viewId: string): Promise<any[]> {
+async function readRows(client: Client, dashboardId: string, viewId: string) {
   const res = await callTool(client, "get_database_rows", { dashboardId, viewId, limit: 200 });
   assertObject(res, "get_database_rows response");
   assertArray(res.rows, "get_database_rows.rows");
@@ -163,15 +165,15 @@ async function readRows(client: Client, dashboardId: string, viewId: string): Pr
 }
 
 /** Column schema of a database view. */
-async function readSchema(client: Client, dashboardId: string, viewId: string): Promise<any[]> {
+async function readSchema(client: Client, dashboardId: string, viewId: string) {
   const cols = await callTool(client, "get_database_schema", { dashboardId, viewId });
   assertArray(cols, "get_database_schema");
   return cols;
 }
 
 /** Assert a view's schema has column `key` with the given name (and type, if given). */
-async function expectColumn(client: Client, dashboardId: string, viewId: string, key: string, name: string, type?: string): Promise<any> {
-  const col = (await readSchema(client, dashboardId, viewId)).find((c: any) => c.key === key);
+async function expectColumn(client: Client, dashboardId: string, viewId: string, key: string, name: string, type?: string) {
+  const col = (await readSchema(client, dashboardId, viewId)).find((c) => c.key === key);
   assert(!!col, `Column ${key} ('${name}') not found in get_database_schema`);
   assertEqual(col.name, name, `column ${key} name`);
   if (type !== undefined) assertEqual(col.type, type, `column ${key} type`);
@@ -179,17 +181,17 @@ async function expectColumn(client: Client, dashboardId: string, viewId: string,
 }
 
 /** get_database_detail's database object. */
-async function readDatabase(client: Client, databaseId: string): Promise<any> {
+async function readDatabase(client: Client, databaseId: string) {
   const detail = await callTool(client, "get_database_detail", { databaseId });
-  const db = detail?.data ?? detail;
+  const db = detail?.data;
   assertObject(db, "get_database_detail.data");
   return db;
 }
 
 /** get_dashboard_detail's views. */
-async function readViews(client: Client, dashboardId: string): Promise<any[]> {
+async function readViews(client: Client, dashboardId: string) {
   const detail = await callTool(client, "get_dashboard_detail", { dashboardId });
-  const views = detail?.data?.views ?? detail?.views;
+  const views = detail?.data?.views;
   assertArray(views, "get_dashboard_detail.data.views");
   return views;
 }
@@ -199,7 +201,7 @@ function sidebarCollapsedOf(prefs: unknown): boolean | undefined {
   // Live shape: a list of user vars, e.g. { name: "sidebarCollapsed", value: "0" }.
   const found = findUserVar(prefs, "sidebarCollapsed");
   if (!found) return undefined;
-  const v = (found.value as any)?.value ?? found.value;
+  const v = found.value && typeof found.value === "object" && "value" in found.value ? found.value.value : found.value;
   if (v === "1" || v === 1 || v === true || v === "true") return true;
   if (v === "0" || v === 0 || v === false || v === "false") return false;
   return undefined;
@@ -226,16 +228,16 @@ function hasRelationLink(payload: unknown, source: string, target: string): bool
 }
 
 /** Tasks of a task list (list_task_lists) plus the workspace tasks whose title contains `query` (search_tasks). */
-async function readTasks(client: Client, workspaceId: string, taskListId: string, query: string): Promise<any[]> {
+async function readTasks(client: Client, workspaceId: string, taskListId: string, query: string) {
   const listed = await callTool(client, "list_task_lists", { workspaceId, taskListId });
-  const tasks: any[] = Array.isArray(listed?.tasks) ? [...listed.tasks] : [];
+  const tasks: FusebaseTask[] = Array.isArray(listed?.tasks) ? [...listed.tasks] : [];
   const found = await callTool(client, "search_tasks", { workspaceId, query, limit: 100 });
   assertArray(found?.tasks, "search_tasks.tasks");
   tasks.push(...found.tasks);
   return tasks;
 }
 
-function taskIdOf(t: any): string {
+function taskIdOf(t: FusebaseTask): string {
   return String(t?.globalId ?? t?.id ?? t?.taskId ?? "");
 }
 
@@ -254,7 +256,7 @@ async function main() {
 
   const targetWsId = requireSandboxWorkspace();
 
-  const client = await connectMcp("fusebase-data-validator", { tier: "all" });
+  const client = await connectMcp("fusebase-data-validator", { tier: "all", fullCatalog: true });
   try {
     await runAllSuites(client, targetWsId);
   } finally {
@@ -263,7 +265,7 @@ async function main() {
 }
 
 async function runAllSuites(client: Client, targetWsId: string) {
-  console.log("✅ Connected to MCP Server via stdio.\n");
+  console.log("✅ Connected to the MCP test server.\n");
 
   const toolsList = await client.listTools();
   assertArray(toolsList.tools, "listTools().tools", 1);
@@ -274,9 +276,15 @@ async function runAllSuites(client: Client, targetWsId: string) {
   // ──────────────────────────────────────────────────────────────────
   suiteHeader("SUITE 1: Workspaces & Organizations");
 
+  const lookup = await callTool(client, "search_tools", { name: "search_pages" });
+  assertArray(lookup.results, "search_tools.results", 1);
+  assertEqual(lookup.results[0].name, "search_pages", "tool lookup");
+  assertEqual(lookup.results[0].active, true, "search_pages is active");
+  assertObject(lookup.results[0].inputSchema, "search_pages input contract");
+
   const workspaces = await callTool(client, "list_workspaces");
   assertArray(workspaces, "list_workspaces", 1);
-  const targetWs = workspaces.find((w: any) => w.workspaceId === targetWsId);
+  const targetWs = workspaces.find((w) => w.workspaceId === targetWsId);
   assert(!!targetWs, `Sandbox workspace ${targetWsId} (FUSEBASE_WORKSPACE_ID) not found in list_workspaces`);
   assertString(targetWs.workspaceId, "workspaceId");
   assertString(targetWs.orgId, "orgId");
@@ -306,19 +314,39 @@ async function runAllSuites(client: Client, targetWsId: string) {
   assertString(members[0].id || members[0].userId, "member id");
   ok("get_members", `Validated member accounts (${members.length} members)`);
 
-  const orgFeatures = await callTool(client, "get_org_features", { orgId });
+  const groups = await optional("list_org_groups", GATE_UNAVAILABLE,
+    () => callTool(client, "list_org_groups", { workspaceId: targetWsId, limit: 1 }));
+  if (groups) {
+    assertArray(groups.value.groups, "workspace groups");
+    assert(groups.value.groups.length === Math.min(1, groups.value.total), "group limit and total agree");
+    ok("list_org_groups", "Checked the sandbox workspace's assigned groups");
+    const group = groups.value.groups[0];
+    if (group) {
+      assertString(group.id, "group id");
+      assertString(group.role, "workspace group role");
+      const access = await optional("get_group_access", GATE_UNAVAILABLE,
+        () => callTool(client, "get_group_access", { groupId: group.id, limit: 1 }));
+      if (access) {
+        assert(access.value.group.id === group.id, "group identity");
+        assertArray(access.value.assignments, "group assignments", 1);
+        ok("get_group_access", "Checked one group assignment without listing member identities");
+      }
+    } else skip("get_group_access", "no assigned groups in the sandbox workspace");
+  } else skip("get_group_access", "group access unavailable");
+
+  const orgFeatures = await callTool(client, "get_org_features");
   assertJson(orgFeatures, "get_org_features");
   ok("get_org_features", "Validated organization feature flags");
 
-  const orgLimits = await callTool(client, "get_org_limits", { orgId });
+  const orgLimits = await callTool(client, "get_org_limits");
   assertObject(orgLimits, "get_org_limits");
   ok("get_org_limits", "Validated quota and limits structure");
 
-  const orgPerms = await callTool(client, "get_org_permissions", { orgId });
+  const orgPerms = await callTool(client, "get_org_permissions");
   assertJson(orgPerms, "get_org_permissions");
   ok("get_org_permissions", "Validated RBAC permission definitions");
 
-  const orgUsage = await callTool(client, "get_org_usage", { orgId });
+  const orgUsage = await callTool(client, "get_org_usage");
   assertJson(orgUsage, "get_org_usage");
   ok("get_org_usage", "Validated organization storage/seat usage");
 
@@ -326,7 +354,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
   assertJson(usageSummary, "get_usage_summary");
   ok("get_usage_summary", "Validated platform usage summary");
 
-  const orgTrials = await callTool(client, "get_org_trials", { orgId });
+  const orgTrials = await callTool(client, "get_org_trials");
   assertJson(orgTrials, "get_org_trials");
   ok("get_org_trials", "Validated organization trials structure");
 
@@ -342,31 +370,43 @@ async function runAllSuites(client: Client, targetWsId: string) {
   const folderTitle = `Data Validation Folder ${Date.now()}`;
   const createFolderRes = await callTool(client, "create_folder", { workspaceId: targetWsId, title: folderTitle });
   assertObject(createFolderRes, "create_folder");
-  const folderId = createFolderRes.globalId || createFolderRes.id || createFolderRes.folderId;
+  const folderId = createFolderRes.id;
   assertString(folderId, "created folderId");
   ok("create_folder", `Created folder '${folderTitle}' with ID ${folderId}`);
 
   // Folders are notes, so delete_page removes them; there is no dedicated delete_folder tool.
   // The folder is kept until Suite 3 has moved a page into it and back out.
   const deleteFolder = () => cleanup(`delete folder ${folderId}`, () => callTool(client, "delete_page", { workspaceId: targetWsId, pageId: folderId }));
-  let folders: any[] = [];
+  let folders: ListedFolder[] = [];
   try {
     await verifyWrite("create_folder", `folder ${folderId} listed with name '${folderTitle}'`, async () => {
       folders = await callTool(client, "list_folders", { workspaceId: targetWsId });
       assertArray(folders, "list_folders", 1);
       // list_folders nests subfolders under `children`.
-      const flat: any[] = [];
-      const collect = (items: any[]): void => {
+      const flat: ListedFolder[] = [];
+      const collect = (items: ListedFolder[]): void => {
         for (const f of items) {
           flat.push(f);
           if (Array.isArray(f.children)) collect(f.children);
         }
       };
       collect(folders);
-      const foundFolder = flat.find((f: any) => f.id === folderId || f.globalId === folderId || f.name === folderTitle || f.title === folderTitle);
+      const foundFolder = flat.find((f) => f.id === folderId);
       assert(!!foundFolder, `Expected newly created folder ${folderId} to appear in list_folders`);
-      assertEqual(foundFolder.name ?? foundFolder.title, folderTitle, "listed folder name");
+      assertEqual(foundFolder.name, folderTitle, "listed folder name");
     });
+    const listing = await optional("list_folder_files", GATE_UNAVAILABLE,
+      () => callTool(client, "list_folder_files", { workspaceId: targetWsId, folderId }));
+    if (listing) {
+      assertEqual(listing.value.parentId, folderId, "new folder id");
+      assertArray(listing.value.files, "list_folder_files.files");
+      assertEqual(listing.value.files.length, 0, "new folder starts empty");
+    }
+    skip("download_folder_file", "the fixture has no standalone file. In-page attachments are tested separately");
+    skip("attach_gate_file", "Gate multipart uploads create public files. The fixture uses web attachments only.");
+    skip("create_workspace_tag", "workspace tags persist beyond page cleanup");
+    skip("set_page_favorite", "changes a personal preference that may be unavailable for service accounts");
+    skipAll(["copy_page", "trash_workspace_items"], "no dedicated Gate Trash fixture and recovery workflow");
   } catch (e) {
     await deleteFolder();
     throw e;
@@ -399,7 +439,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     const listPagesData = await callTool(client, "list_pages", { workspaceId: targetWsId });
     assertObject(listPagesData, "list_pages response");
     assertArray(listPagesData.pages, "list_pages.pages", 1);
-    const pageInList = listPagesData.pages.find((p: any) => p.id === pageId || p.title === testPageTitle);
+    const pageInList = listPagesData.pages.find((p) => p.id === pageId && p.title === testPageTitle);
     assert(!!pageInList, "Page must be present in list_pages");
     ok("list_pages", `Verified page presence in workspace (${listPagesData.pages.length} pages, total: ${listPagesData.total})`);
 
@@ -483,6 +523,12 @@ async function runAllSuites(client: Client, targetWsId: string) {
     pageId = moveInRes.pageId;
     await verifyWrite("move_page", `page ${pageId} has parentId ${folderId} (the Suite 2 folder)`, async () => {
       await expectParent(folderId);
+      const search = await callTool(client, "search_pages", {
+        workspaceId: targetWsId, match: "title", folderId, query: updatedTitle,
+      });
+      assertEqual(search.match, "title", "page search method");
+      assertArray(search.pages, "search_pages.pages", 1);
+      assert(search.pages.some(p => p.id === pageId && p.title === updatedTitle), "title search returns the moved page");
       if (pageId !== idBeforeMoveIn) {
         const old = await readUnlessGone(() => callTool(client, "get_page", { workspaceId: targetWsId, pageId: idBeforeMoveIn }));
         assert(old.gone, `page ${idBeforeMoveIn} should be gone under its old id after move_page gave it id ${pageId}`);
@@ -492,7 +538,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     const moveRes = await callTool(client, "move_page", { workspaceId: targetWsId, pageId, folderId: "root" });
     assertObject(moveRes, "move_page response");
     assertEqual(moveRes.success, true, "move_page.success");
-    assertEqual(moveRes.destinationFolderId, "root", "move_page.destinationFolderId");
+    assert(["root", "default"].includes(String(moveRes.destinationFolderId)), "move_page returned an Unsorted destination");
     assertString(moveRes.pageId, "move_page.pageId (to root)");
     pageId = moveRes.pageId;
     await verifyWrite("move_page", `page ${pageId} is back at the top level: parentId ${rootParentId}, listed in the default folder and no longer in folder ${folderId}`, async () => {
@@ -500,9 +546,9 @@ async function runAllSuites(client: Client, targetWsId: string) {
       // Top-level pages live in the default (Unsorted) folder; the "root" listing covers the whole workspace.
       const topLevel = await callTool(client, "list_pages", { workspaceId: targetWsId, folderId: "default", limit: 1000 });
       assertArray(topLevel?.pages, "list_pages(default).pages", 1);
-      assert(topLevel.pages.some((p: any) => p.id === pageId), `Moved page ${pageId} should be listed at the top level (default folder)`);
+      assert(topLevel.pages.some((p) => p.id === pageId), `Moved page ${pageId} should be listed at the top level (default folder)`);
       const inFolder = await callTool(client, "list_pages", { workspaceId: targetWsId, folderId, limit: 1000 });
-      assert(!(inFolder?.pages ?? []).some((p: any) => p.id === pageId), `Moved page ${pageId} should no longer be in folder ${folderId}`);
+      assert(!(inFolder?.pages ?? []).some((p) => p.id === pageId), `Moved page ${pageId} should no longer be in folder ${folderId}`);
     });
     ok("move_page", "Moved page into a folder and back to workspace root");
 
@@ -582,7 +628,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
       const attachments = await callTool(client, "get_page_attachments", { workspaceId: targetWsId, pageId: tagPageId });
       assertArray(attachments, "get_page_attachments", 1);
       attachmentCount = attachments.length;
-      const listed = attachments.find((a: any) => a.id === attachmentId);
+      const listed = attachments.find((a) => a.id === attachmentId);
       assert(!!listed, `Uploaded attachment ${attachmentId} should be listed by get_page_attachments`);
       assertEqual(listed.name, "qa-val-fixture.txt", "listed attachment name");
 
@@ -646,10 +692,10 @@ async function runAllSuites(client: Client, targetWsId: string) {
     // Live shape: [{ thread: { globalId, noteGlobalId, resolved, ... }, comments, unreadComments,
     //   commentList: [{ id, text, replyTo, userId, createdAt }] }]
     /** The thread on the comment page with a comment whose text is exactly `text`. */
-    const findThread = async (text: string): Promise<any> => {
+    const findThread = async (text: string) => {
       const threads = await callTool(client, "get_comment_threads", { workspaceId: targetWsId, pageId: commentPageId });
       assertArray(threads, "get_comment_threads", 1);
-      const entry = threads.find((t: any) => Array.isArray(t.commentList) && t.commentList.some((c: any) => c.text === text));
+      const entry = threads.find((t) => Array.isArray(t.commentList) && t.commentList.some((c) => c.text === text));
       assert(!!entry, `get_comment_threads should contain a thread with the comment '${text}'`);
       return entry;
     };
@@ -680,7 +726,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     await verifyWrite("fusebase_resolve_thread", `thread ${threadId} reads back as resolved`, async () => {
       const threads = await callTool(client, "get_comment_threads", { workspaceId: targetWsId, pageId: commentPageId });
       assertArray(threads, "get_comment_threads", 1);
-      const entry = threads.find((t: any) => t.thread?.globalId === threadId);
+      const entry = threads.find((t) => t.thread?.globalId === threadId);
       assert(!!entry, `Resolved thread ${threadId} should still be returned by get_comment_threads`);
       assertEqual(entry.thread?.resolved, true, "thread.resolved");
     });
@@ -708,7 +754,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
   ok("get_tasks_workspace_summary", `Validated summary list (${taskSummary.length} workspaces)`);
 
   const taskListsRes = await callTool(client, "list_task_lists", { workspaceId: targetWsId });
-  const taskLists = Array.isArray(taskListsRes) ? taskListsRes : taskListsRes?.taskLists;
+  const taskLists = taskListsRes.taskLists;
   assertArray(taskLists, "list_task_lists");
   ok("list_task_lists", `Found ${taskLists.length} task lists`);
 
@@ -758,10 +804,10 @@ async function runAllSuites(client: Client, targetWsId: string) {
       const searchTasksRes = await callTool(client, "search_tasks", { workspaceId: targetWsId, query: taskTitle });
       assertJson(searchTasksRes, "search_tasks");
       assertArray(searchTasksRes.tasks, "search_tasks.tasks", 1);
-      const hit = searchTasksRes.tasks.find((t: any) => taskIdOf(t) === taskId);
+      const hit = searchTasksRes.tasks.find((t) => taskIdOf(t) === taskId);
       assert(!!hit, `search_tasks(query '${taskTitle}') should find task ${taskId}`);
       assertEqual(hit.title, updatedTaskTitle, "search_tasks hit title");
-      assert(searchTasksRes.tasks.every((t: any) => String(t.title ?? "").toLowerCase().includes(taskTitle.toLowerCase())), "search_tasks should only return tasks whose title contains the query");
+      assert(searchTasksRes.tasks.every((t) => String(t.title ?? "").toLowerCase().includes(taskTitle.toLowerCase())), "search_tasks should only return tasks whose title contains the query");
       ok("search_tasks", `Searched tasks by query (${searchTasksRes.tasks.length} hits)`);
 
       const deleteTaskRes = await callTool(client, "delete_task", { workspaceId: targetWsId, taskId });
@@ -785,7 +831,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
   const dbTitle = `QA Data Validation DB ${Date.now()}`;
   const createDbRes = await callTool(client, "create_database", { title: dbTitle });
   assertObject(createDbRes, "create_database response");
-  const databaseId = createDbRes.databaseId || createDbRes.id;
+  const databaseId = createDbRes.databaseId;
   const dashboardId = createDbRes.dashboardId;
   const viewId = createDbRes.viewId;
   assertString(databaseId, "databaseId");
@@ -799,7 +845,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
       const db = await readDatabase(client, databaseId);
       assertEqual(db.title, dbTitle, "get_database_detail.data.title");
       assertArray(db.dashboards, "get_database_detail.data.dashboards", 1);
-      assert(db.dashboards.some((d: any) => d.global_id === dashboardId), `Database ${databaseId} should contain dashboard ${dashboardId}`);
+      assert(db.dashboards.some((d) => d.global_id === dashboardId), `Database ${databaseId} should contain dashboard ${dashboardId}`);
     });
     ok("get_database_detail", "Verified database root metadata");
 
@@ -807,14 +853,21 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertArray(dbSchema, "get_database_schema (columns)");
     ok("get_database_schema", `Validated column schema definition (${dbSchema.length} columns)`);
 
-    const wsDatabases = await callTool(client, "list_databases", { workspaceId: targetWsId });
+    const compact = await optional("list_dashboards", /FUSEBASE_DASHBOARDS_TOKEN|\b(402|403)\b|forbidden/i,
+      () => callTool(client, "list_dashboards", { databaseId }));
+    if (compact) {
+      assertArray(compact.value.dashboards, "list_dashboards.dashboards", 1);
+      assert(compact.value.dashboards.some(d => d.dashboardId === dashboardId), "new table in dashboard discovery");
+    }
+
+    const wsDatabases = await callTool(client, "list_databases", { orgId });
     assertArray(wsDatabases, "list_databases");
-    ok("list_databases", `Verified workspace database query (${wsDatabases.length} databases)`);
+    ok("list_databases", `Verified organization database query (${wsDatabases.length} databases)`);
 
     const allDbs = await callTool(client, "list_all_databases");
     assertObject(allDbs, "list_all_databases");
     assertArray(allDbs.data, "list_all_databases.data", 1);
-    assert(allDbs.data.some((d: any) => d.global_id === databaseId), `list_all_databases should include created database ${databaseId}`);
+    assert(allDbs.data.some((d) => d.global_id === databaseId), `list_all_databases should include created database ${databaseId}`);
     ok("list_all_databases", `Verified global databases listing (${allDbs.data.length} databases)`);
 
     const dashDetail = await callTool(client, "get_dashboard_detail", { dashboardId });
@@ -861,9 +914,13 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertString(addedRowUuid, "add_database_row.rowUuid");
     await verifyWrite("add_database_row", `row ${addedRowUuid} is returned by get_database_rows`, async () => {
       const rows = await readRows(client, dashboardId, viewId);
-      assert(rows.some((r: any) => r.rowUuid === addedRowUuid), `Added row ${addedRowUuid} should be returned by get_database_rows`);
+      assert(rows.some((r) => r.rowUuid === addedRowUuid), `Added row ${addedRowUuid} should be returned by get_database_rows`);
     });
     ok("add_database_row", "Added row");
+    const ids = await callTool(client, "list_database_row_ids", { dashboardId, limit: 100 });
+    assertArray(ids.rowIds, "list_database_row_ids.rowIds", 1);
+    assert(ids.rowIds.includes(addedRowUuid), "dashboard row IDs include the empty fixture row");
+    ok("list_database_row_ids", "Verified row IDs independently of view cells");
 
     const rowsRes = await callTool(client, "get_database_rows", { dashboardId, viewId });
     assertObject(rowsRes, "get_database_rows response");
@@ -879,7 +936,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     const cellRes = await callTool(client, "update_database_cell", { dashboardId, viewId, rowUuid: targetRowUuid, columnKey, value: "Verified 100%" });
     assertJson(cellRes, "update_database_cell");
     await verifyWrite("update_database_cell", `row ${targetRowUuid} cell ${columnKey} reads 'Verified 100%'`, async () => {
-      const row = (await readRows(client, dashboardId, viewId)).find((r: any) => r.rowUuid === targetRowUuid);
+      const row = (await readRows(client, dashboardId, viewId)).find((r) => r.rowUuid === targetRowUuid);
       assert(!!row, `Row ${targetRowUuid} should be returned by get_database_rows`);
       assertEqual(row.cells?.[columnKey], "Verified 100%", `row ${targetRowUuid} cells.${columnKey}`);
     });
@@ -891,9 +948,11 @@ async function runAllSuites(client: Client, targetWsId: string) {
       rows: [{ create_new_row: true, values: [{ item_key: columnKey, value: "Batch Put Data Item" }] }],
     });
     assertJson(batchPutRes, "batch_put_database_data");
+    assertArray(batchPutRes.createdRowIds, "batch_put_database_data.createdRowIds", 1);
+    assertEqual(batchPutRes.createdRowIds.length, 1, "batch-created rows");
     await verifyWrite("batch_put_database_data", `a row with cell ${columnKey} = 'Batch Put Data Item' exists`, async () => {
       const rows = await readRows(client, dashboardId, viewId);
-      assert(rows.some((r: any) => r.cells?.[columnKey] === "Batch Put Data Item"), `A row with ${columnKey} = 'Batch Put Data Item' should be returned by get_database_rows`);
+      assert(rows.some((r) => r.rowUuid === batchPutRes.createdRowIds[0] && r.cells?.[columnKey] === "Batch Put Data Item"), `A row with ${columnKey} = 'Batch Put Data Item' should be returned by get_database_rows`);
     });
     ok("batch_put_database_data", "Batch row creation accepted");
 
@@ -902,7 +961,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assert(rowsBefore.length >= 2, `reorder_database_rows needs at least 2 rows, got ${rowsBefore.length}`);
     const previousFirst: string = rowsBefore[0].rowUuid;
     const movedRow: string = rowsBefore[rowsBefore.length - 1].rowUuid;
-    const newOrder = [movedRow, ...rowsBefore.map((r: any) => r.rowUuid as string).filter((id: string) => id !== movedRow)];
+    const newOrder = [movedRow, ...rowsBefore.map((r) => r.rowUuid as string).filter((id: string) => id !== movedRow)];
     const reorderRowsRes = await callTool(client, "reorder_database_rows", {
       dashboardId,
       viewId,
@@ -928,7 +987,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertString(newViewId, "created newViewId");
     /** Assert the dashboard lists view `id` with `name`. */
     const expectView = async (id: string, name: string): Promise<void> => {
-      const view = (await readViews(client, dashboardId)).find((v: any) => v.global_id === id);
+      const view = (await readViews(client, dashboardId)).find((v) => v.global_id === id);
       assert(!!view, `View ${id} should be listed by get_dashboard_detail`);
       assertEqual(view.name, name, `view ${id} name`);
     };
@@ -949,7 +1008,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     await verifyWrite("duplicate_view", `dashboard lists view ${dupViewId} named 'Kanban Validation View (Copy)' with the source schema (column ${columnKey})`, async () => {
       await expectView(dupViewId, "Kanban Validation View (Copy)");
       const cols = await readSchema(client, dashboardId, dupViewId);
-      assert(cols.some((c: any) => c.key === columnKey), `Duplicated view ${dupViewId} should carry column ${columnKey} from its source`);
+      assert(cols.some((c) => c.key === columnKey), `Duplicated view ${dupViewId} should carry column ${columnKey} from its source`);
     });
     ok("duplicate_view", `Duplicated view (New View ID: ${dupViewId})`);
 
@@ -982,7 +1041,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertJson(await callTool(client, "delete_view", { dashboardId, viewId: dupViewId }), "delete_view (duplicate)");
     assertJson(await callTool(client, "delete_view", { dashboardId, viewId: newViewId }), "delete_view");
     await verifyWrite("delete_view", `views ${dupViewId} and ${newViewId} are no longer listed by the dashboard`, async () => {
-      const ids = (await readViews(client, dashboardId)).map((v: any) => v.global_id);
+      const ids = (await readViews(client, dashboardId)).map((v) => v.global_id);
       assert(!ids.includes(dupViewId), `Deleted view ${dupViewId} is still listed`);
       assert(!ids.includes(newViewId), `Deleted view ${newViewId} is still listed`);
     }, { count: 2 });
@@ -992,7 +1051,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     const targetDbTitle = `Target Relation DB ${Date.now()}`;
     const targetDbRes = await callTool(client, "create_database", { title: targetDbTitle });
     assertObject(targetDbRes, "create_database (relation target)");
-    const targetDbId = targetDbRes.databaseId || targetDbRes.id;
+    const targetDbId = targetDbRes.databaseId;
     const targetDashId = targetDbRes.dashboardId;
     const targetViewId = targetDbRes.viewId;
     assertString(targetDbId, "targetDbId");
@@ -1004,7 +1063,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
         const db = await readDatabase(client, targetDbId);
         assertEqual(db.title, targetDbTitle, "target get_database_detail.data.title");
         assertArray(db.dashboards, "target get_database_detail.data.dashboards", 1);
-        assert(db.dashboards.some((d: any) => d.global_id === targetDashId), `Database ${targetDbId} should contain dashboard ${targetDashId}`);
+        assert(db.dashboards.some((d) => d.global_id === targetDashId), `Database ${targetDbId} should contain dashboard ${targetDashId}`);
       });
 
       const targetAddRowRes = await callTool(client, "add_database_row", { databaseId: targetDbId, dashboardId: targetDashId, viewId: targetViewId, entity: "custom" });
@@ -1013,7 +1072,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assertString(targetAddedRowUuid, "add_database_row (target).rowUuid");
       await verifyWrite("add_database_row", `target row ${targetAddedRowUuid} is returned by get_database_rows`, async () => {
         const rows = await readRows(client, targetDashId, targetViewId);
-        assert(rows.some((r: any) => r.rowUuid === targetAddedRowUuid), `Added target row ${targetAddedRowUuid} should be returned by get_database_rows`);
+        assert(rows.some((r) => r.rowUuid === targetAddedRowUuid), `Added target row ${targetAddedRowUuid} should be returned by get_database_rows`);
       });
       const targetRows = await callTool(client, "get_database_rows", { dashboardId: targetDashId, viewId: targetViewId });
       assertArray(targetRows?.rows, "target get_database_rows.rows", 1);
@@ -1085,7 +1144,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
         if (res.gone) return;
         const db = await readDatabase(client, targetDbId);
         assertArray(db.dashboards, "target get_database_detail.data.dashboards");
-        assert(!db.dashboards.some((d: any) => d.global_id === targetDashId), `Deleted dashboard ${targetDashId} is still readable and still listed in database ${targetDbId}`);
+        assert(!db.dashboards.some((d) => d.global_id === targetDashId), `Deleted dashboard ${targetDashId} is still readable and still listed in database ${targetDbId}`);
       });
       ok("delete_dashboard", `Deleted relation-target dashboard ${targetDashId}`);
     } finally {
@@ -1096,7 +1155,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertJson(delRowRes, "delete_database_row");
     await verifyWrite("delete_database_row", `row ${targetRowUuid} is no longer returned by get_database_rows`, async () => {
       const rows = await readRows(client, dashboardId, viewId);
-      assert(!rows.some((r: any) => r.rowUuid === targetRowUuid), `Deleted row ${targetRowUuid} is still returned`);
+      assert(!rows.some((r) => r.rowUuid === targetRowUuid), `Deleted row ${targetRowUuid} is still returned`);
     });
     ok("delete_database_row", `Deleted row ${targetRowUuid}`);
 
@@ -1117,7 +1176,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
       const rows = await readRows(client, dashboardId, viewId);
       for (const [title, status] of [["Task Alpha", "Active"], ["Task Beta", "Closed"]]) {
         assert(
-          rows.some((r: any) => {
+          rows.some((r) => {
             const values = Object.values(r.cells ?? {});
             return values.includes(title) && values.includes(status);
           }),
@@ -1143,7 +1202,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
         const cloneViews = await readViews(client, cloneDashId);
         assertArray(cloneViews, "clone views", 1);
         const cols = await readSchema(client, cloneDashId, cloneViews[0].global_id);
-        assert(cols.some((c: any) => c.name === renamedColName), `Cloned table should carry column '${renamedColName}'`);
+        assert(cols.some((c) => c.name === renamedColName), `Cloned table should carry column '${renamedColName}'`);
       });
     } finally {
       await cleanup(`delete cloned database ${clonedDbId}`, () => callTool(client, "delete_database", { databaseId: clonedDbId }));
@@ -1154,7 +1213,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertJson(delColRes, "delete_database_column");
     await verifyWrite("delete_database_column", `column ${columnKey} is no longer in the view schema`, async () => {
       const cols = await readSchema(client, dashboardId, viewId);
-      assert(!cols.some((c: any) => c.key === columnKey), `Deleted column ${columnKey} is still in the schema`);
+      assert(!cols.some((c) => c.key === columnKey), `Deleted column ${columnKey} is still in the schema`);
     });
     ok("delete_database_column", `Deleted column ${columnKey}`);
 
@@ -1176,7 +1235,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     await verifyWrite("create_dashboard_table", "a separate table named 'Secondary Test Table' is listed in the parent database", async () => {
         const db = await readDatabase(client, databaseId);
         assert(
-          db.dashboards.some((d: any) => d.name === "Secondary Test Table" && d.global_id !== dashboardId),
+          db.dashboards?.some((d) => d.name === "Secondary Test Table" && d.global_id !== dashboardId),
           "'Secondary Test Table' should be a separate dashboard in get_database_detail",
         );
       });
@@ -1187,7 +1246,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     await verifyWrite("delete_database", `database ${databaseId} is no longer listed by list_all_databases`, async () => {
       const remaining = await callTool(client, "list_all_databases");
       assertArray(remaining?.data, "list_all_databases.data");
-      assert(!remaining.data.some((d: any) => d.global_id === databaseId), `Deleted database ${databaseId} is still listed`);
+      assert(!remaining.data.some((d) => d.global_id === databaseId), `Deleted database ${databaseId} is still listed`);
     });
     ok("delete_database", `Deleted database ${databaseId}`);
   } finally {
@@ -1205,6 +1264,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
   // Creating portals is never exercised: there is no delete_portal tool, so every run would leak
   // an externally visible portal.
+  skip("stage_portal_page", "staging changes the owner's shared draft");
   skip("create_portal", "no delete_portal tool to clean up a created portal; not exercised");
 
   const portalAvail = await callTool(client, "check_portal_availability");
@@ -1219,6 +1279,8 @@ async function runAllSuites(client: Client, targetWsId: string) {
     "get_portal_theme",
     "get_portal_navigation_menu",
     "get_portal_pages",
+    "list_portal_blocks",
+    "get_portal_block",
     "publish_page_to_portal",
     "list_portal_clients",
     "create_portal_magic_link",
@@ -1283,6 +1345,21 @@ async function runAllSuites(client: Client, targetWsId: string) {
         const portalPages = await callTool(client, "get_portal_pages", { workspaceId: targetWsId, noteId: pubTestPageId });
         assertJson(portalPages, "get_portal_pages");
         ok("get_portal_pages", "Verified published portal pages response");
+
+        // Only inspect the published QA page. Never open unrelated portal blocks.
+        const page = portalPages.find(p => p.noteId === pubTestPageId && typeof p.pageId === "string");
+        if (page) {
+          const args = { portalId, pageId: page.pageId };
+          const listing = await optional("list_portal_blocks", GATE_UNAVAILABLE,
+            () => callTool(client, "list_portal_blocks", args));
+          const block = listing?.value.blocks[0];
+          if (block) {
+            assertString(block.blockId, "portal block id");
+            const detail = await callTool(client, "get_portal_block", { ...args, blockId: block.blockId });
+            assertEqual(detail.blockId, block.blockId, "get_portal_block identity");
+            assertBoolean(detail.draftOnly, "get_portal_block draft state");
+          } else skip("get_portal_block", "no readable blocks on the sandbox QA page");
+        } else skipAll(["list_portal_blocks", "get_portal_block"], "QA page did not expose a portal page ID");
       } finally {
         await cleanup(`delete page ${pubTestPageId}`, () => callTool(client, "delete_page", { workspaceId: targetWsId, pageId: pubTestPageId }));
       }
@@ -1340,7 +1417,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     const autoFolderId = createdFolder.id;
     assertString(autoFolderId, "create_automation_folder.id");
     /** Automation folders as listed by list_automation_folders. */
-    const readAutoFolders = async (): Promise<any[]> => {
+    const readAutoFolders = async () => {
       const res = await callTool(client, "list_automation_folders");
       assertArray(res?.data, "list_automation_folders.data");
       return res.data;
@@ -1348,7 +1425,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     let autoFolderDeleted = false;
     try {
       await verifyWrite("create_automation_folder", `automation folder ${autoFolderId} listed as '${autoFolderName}'`, async () => {
-        const folder = (await readAutoFolders()).find((f: any) => f.id === autoFolderId);
+        const folder = (await readAutoFolders()).find((f) => f.id === autoFolderId);
         assert(!!folder, `Created automation folder ${autoFolderId} should be listed`);
         assertEqual(folder.displayName, autoFolderName, "automation folder displayName");
       });
@@ -1358,7 +1435,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assertIncludes(delFolderRes, "deleted successfully", "delete_automation_folder response");
       autoFolderDeleted = true;
       await verifyWrite("delete_automation_folder", `automation folder ${autoFolderId} is no longer listed`, async () => {
-        assert(!(await readAutoFolders()).some((f: any) => f.id === autoFolderId), `Deleted automation folder ${autoFolderId} is still listed`);
+        assert(!(await readAutoFolders()).some((f) => f.id === autoFolderId), `Deleted automation folder ${autoFolderId} is still listed`);
       });
       ok("delete_automation_folder", `Deleted automation folder ${autoFolderId}`);
     } finally {
@@ -1438,7 +1515,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
   ok("get_ai_assistant_state", "Validated assistant state and suggestions");
 
   // list_ai_agent_threads takes the numeric agent id.
-  const numericAgent = agents.find((a: any) => a.id !== undefined && /^\d+$/.test(String(a.id)));
+  const numericAgent = agents.find((a) => a.id !== undefined && /^\d+$/.test(String(a.id)));
   if (!numericAgent) {
     skip("list_ai_agent_threads", "no agent returned by list_agents exposes a numeric id");
   } else {
@@ -1498,11 +1575,11 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertString(swarmAddedRowUuid, "add_database_row (swarm).rowUuid");
     await verifyWrite("add_database_row", `swarm row ${swarmAddedRowUuid} is returned by get_database_rows`, async () => {
       const rows = await readRows(client, swarmDashId, swarmViewId);
-      assert(rows.some((r: any) => r.rowUuid === swarmAddedRowUuid), `Added swarm row ${swarmAddedRowUuid} should be returned by get_database_rows`);
+      assert(rows.some((r) => r.rowUuid === swarmAddedRowUuid), `Added swarm row ${swarmAddedRowUuid} should be returned by get_database_rows`);
     });
     /** Assert the swarm card's status cell reads `value`. */
     const expectSwarmStatus = async (rowId: string, value: string): Promise<void> => {
-      const row = (await readRows(client, swarmDashId, swarmViewId)).find((r: any) => r.rowUuid === rowId);
+      const row = (await readRows(client, swarmDashId, swarmViewId)).find((r) => r.rowUuid === rowId);
       assert(!!row, `Swarm row ${rowId} should be returned by get_database_rows`);
       assertEqual(row.cells?.[statusKey], value, `swarm row ${rowId} cells.${statusKey}`);
     };
@@ -1541,14 +1618,14 @@ async function runAllSuites(client: Client, targetWsId: string) {
     assertEqual(transitionRes.handoverStored, true, "fusebase_swarm_task_transition.handoverStored");
     await verifyWrite("fusebase_swarm_task_transition", `card ${swarmRowId}: status 'Review', Audit Log contains the comment, Role is agent-qa`, async () => {
       await expectSwarmStatus(swarmRowId, "Review");
-      const row = (await readRows(client, swarmDashId, swarmViewId)).find((r: any) => r.rowUuid === swarmRowId);
+      const row = (await readRows(client, swarmDashId, swarmViewId)).find((r) => r.rowUuid === swarmRowId);
       assert(!!row, `Swarm row ${swarmRowId} should be returned by get_database_rows`);
       const audit = String(row.cells?.[auditKey] ?? "");
       assertIncludes(audit, transitionComment, "Audit Log cell");
       assertIncludes(audit, "→ Review", "Audit Log cell status");
       assertIncludes(audit, "(handed over to agent-qa)", "Audit Log cell handover");
       // Label cells hold label nanoids; map them back to option names via the schema.
-      const roleCol = (await readSchema(client, swarmDashId, swarmViewId)).find((c: any) => c.key === roleKey);
+      const roleCol = (await readSchema(client, swarmDashId, swarmViewId)).find((c) => c.key === roleKey);
       assert(!!roleCol, `Role column ${roleKey} should be in the schema`);
       assertEqual(JSON.stringify(labelNames(roleCol, row.cells?.[roleKey])), JSON.stringify(["agent-qa"]), "Role cell (label names)");
     });
@@ -1657,10 +1734,10 @@ async function runAllSuites(client: Client, targetWsId: string) {
   assertObject(health, "check_session_health");
   assertEqual(health.authenticated, true, "health.authenticated");
   assert(!health.gateError, "session health must not report a Gate connectivity error");
-  assert(!health.workspacesError, "session health must not report a workspace connectivity error");
-  if (health.status === "WARNING" && health.ageHours > 100 && health.authMode !== "DIRECT_TOKEN") {
+  assert(!health.error && !health.tenantMismatch, "session health must not report a connection error or tenant mismatch");
+  if (health.status === "WARNING" && (health.ageHours ?? 0) > 100 && health.authMode !== "DIRECT_TOKEN") {
     // Age alone is advisory; the preceding authenticated check proves the session still works.
-    assert(health.workspaceCount > 0, "aged session still accesses workspaces");
+    assert((health.workspaceCount ?? 0) > 0, "aged session still accesses workspaces");
     console.log(`⚠️  check_session_health: valid session with an age warning (${health.ageHours}h)`);
   } else {
     assertEqual(health.status, "HEALTHY", "health.status");
@@ -1768,10 +1845,17 @@ async function runAllSuites(client: Client, targetWsId: string) {
   // ──────────────────────────────────────────────────────────────────
   suiteHeader("SUITE 13: PostgreSQL Gate Isolated SQL Stores");
 
+  skip("create_isolated_store_checkpoint", "checkpoints persist and may create physical snapshots");
   const sqlTools = [
     "create_isolated_store",
     "apply_isolated_sql_migrations",
     "list_isolated_sql_tables",
+    "list_isolated_store_stages",
+    "list_isolated_store_revisions",
+    "count_isolated_sql_rows",
+    "describe_isolated_sql_table",
+    "get_isolated_sql_stats",
+    "get_isolated_sql_migration_status",
     "insert_isolated_sql_row",
     "batch_insert_isolated_sql_rows",
     "select_isolated_sql_rows",
@@ -1789,7 +1873,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
     // Keep a reusable test store bound to this token's app. Creation is opt-in; the
     // current upstream delete operation is available through discovery if later retired.
     let storeId: string | undefined;
-    const existingStore = stores.find((s: any) => s.alias === SANDBOX_STORE_ALIAS);
+    const existingStore = stores.find((s) => s.alias === SANDBOX_STORE_ALIAS);
     if (existingStore) {
       storeId = existingStore.id ?? existingStore.globalId;
       assertString(storeId, "existing sandbox store id");
@@ -1803,7 +1887,7 @@ async function runAllSuites(client: Client, targetWsId: string) {
       await verifyWrite("create_isolated_store", `list_isolated_stores lists '${SANDBOX_STORE_ALIAS}' as ${createdStoreId}`, async () => {
         const listedStores = await callTool(client, "list_isolated_stores", { orgId });
         assertArray(listedStores, "list_isolated_stores");
-        const listed = listedStores.find((s: any) => s.alias === SANDBOX_STORE_ALIAS);
+        const listed = listedStores.find((s) => s.alias === SANDBOX_STORE_ALIAS);
         assert(!!listed, `Created store '${SANDBOX_STORE_ALIAS}' should be listed`);
         assertEqual(listed.id ?? listed.globalId, createdStoreId, "listed store id");
       });
@@ -1814,25 +1898,27 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
     if (storeId) {
 
-    // Use current discovery for stage provisioning and migration preflight, which have
-    // no dedicated local wrapper. Never initialize or migrate a production stage.
     const guidance = await callTool(client, "fusebase_discover_operations", { target: "gate", promptGroups: ["authz", "sdk", "isolated", "isolatedSql"] });
     assertObject(guidance.guidance, "SQL domain guidance");
-    const directSql = async (opId: string, args: Record<string, unknown>) => {
-      const result = await callTool(client, "fusebase_direct_tool_call", { target: "gate", opId, args, applyDefaults: false });
-      return result?.data ?? result;
-    };
-    const stageArgs = { orgId, storeId };
-    let stages = await directSql("listIsolatedStoreStages", stageArgs);
+    const readStages = () => callTool(client, "list_isolated_store_stages", { storeId });
+    const stages = await readStages();
     assertArray(stages.stages, "isolated store stages");
-    if (!stages.stages.some((s: any) => s.stage === SQL_STAGE)) {
-      await directSql("initIsolatedStoreStage", { ...stageArgs, body: { stage: SQL_STAGE } });
+    if (!stages.stages.some(s => s.stage === SQL_STAGE)) {
+      // Initialization remains a direct operation. Always use dev.
+      await callTool(client, "fusebase_direct_tool_call", {
+        target: "gate", opId: "initIsolatedStoreStage", args: { orgId, storeId, body: { stage: SQL_STAGE } }, applyDefaults: false,
+      });
       await verifyWrite("fusebase_direct_tool_call", "new development stage reads back as ready", async () => {
-        stages = await directSql("listIsolatedStoreStages", stageArgs);
-        assert(stages.stages.some((s: any) => s.stage === SQL_STAGE && s.status === "ready"), "new development stage reads back as ready");
+        const current = await readStages();
+        assert(current.stages.some(s => s.stage === SQL_STAGE && s.status === "ready"), "new development stage reads back as ready");
       });
     }
-
+    const history = await optional("list_isolated_store_revisions", GATE_UNAVAILABLE, () =>
+      callTool(client, "list_isolated_store_revisions", { storeId, stage: SQL_STAGE, limit: 5 }));
+    if (history) {
+      assertArray(history.value.revisions, "stage revisions");
+      assert(history.value.revisions.every(item => item.stage === SQL_STAGE && item.globalId), "revision stage and IDs");
+    }
     const table = "qa_validation_events";
     const migrationSql = `CREATE TABLE IF NOT EXISTS ${table} (id text PRIMARY KEY, run_id text NOT NULL, event_type text NOT NULL);`;
     const bundle = {
@@ -1846,15 +1932,19 @@ async function runAllSuites(client: Client, targetWsId: string) {
         },
       ],
     };
-    const migrationStatus = await directSql("getIsolatedStoreSqlMigrationStatus", { ...stageArgs, stage: SQL_STAGE, body: { bundle } });
+    const migrationStatus = await callTool(client, "get_isolated_sql_migration_status", { storeId, stage: SQL_STAGE, bundle });
+    const lock = {
+      expectedLastAppliedVersion: migrationStatus.expectedLastAppliedVersion,
+      expectedLastAppliedChecksum: migrationStatus.expectedLastAppliedChecksum,
+    };
     assertEqual(migrationStatus.canApply, true, "SQL migration preflight canApply");
     assertEqual(migrationStatus.isDrifted, false, "SQL migration preflight isDrifted");
     assert([0, 1].includes(migrationStatus.pendingCount), "SQL fixture has zero or one pending migration");
     // The sandbox opt-in authorizes this exact QA bundle on dev; Gate requires its own
     // confirmation flag even for dryRun after the read-only status preview above.
-    assertJson(await callTool(client, "apply_isolated_sql_migrations", { storeId, stage: SQL_STAGE, bundle, dryRun: true, confirm: true }), "apply_isolated_sql_migrations (dry run)");
+    assertJson(await callTool(client, "apply_isolated_sql_migrations", { storeId, stage: SQL_STAGE, bundle, ...lock, dryRun: true, confirm: true }), "apply_isolated_sql_migrations (dry run)");
     noReadBack("apply_isolated_sql_migrations", "dry run: validates the bundle without applying it, so nothing is stored (the real run below is verified)");
-    assertJson(await callTool(client, "apply_isolated_sql_migrations", { storeId, stage: SQL_STAGE, bundle, dryRun: false, confirm: true }), "apply_isolated_sql_migrations");
+    assertJson(await callTool(client, "apply_isolated_sql_migrations", { storeId, stage: SQL_STAGE, bundle, ...lock, dryRun: false, confirm: true }), "apply_isolated_sql_migrations");
     let tableCount = 0;
     await verifyWrite("apply_isolated_sql_migrations", `list_isolated_sql_tables includes ${table}`, async () => {
       const tablesRes = await callTool(client, "list_isolated_sql_tables", { storeId, stage: SQL_STAGE });
@@ -1865,13 +1955,23 @@ async function runAllSuites(client: Client, targetWsId: string) {
     ok("apply_isolated_sql_migrations", `Applied migration bundle (dry run + real) creating ${table}`);
     ok("list_isolated_sql_tables", `Listed tables (${tableCount})`);
 
+    const summary = await callTool(client, "get_isolated_sql_stats", { storeId, stage: SQL_STAGE });
+    assertArray(summary.tables, "SQL table stats");
+    assert(summary.tables.some(t => t.tableName === table), "table in SQL stats");
+    const described = await callTool(client, "describe_isolated_sql_table", { storeId, stage: SQL_STAGE, table });
+    assertEqual(described.tableName, table, "described table name");
+    assertArray(described.columns, "fixture table columns", 3);
+
     const runId = `run-${Date.now()}`;
     /** This run's rows, keyed by id. */
-    const readRunRows = async (): Promise<Map<string, any>> => {
+    const readRunRows = async () => {
       const res = await callTool(client, "select_isolated_sql_rows", { storeId, stage: SQL_STAGE, table, where: { run_id: runId }, limit: 10 });
       assertObject(res, "select_isolated_sql_rows");
       assertArray(res.rows, "select_isolated_sql_rows.rows");
-      return new Map(res.rows.map((r: any) => [r.id, r]));
+      return new Map(res.rows.map(r => {
+        assertString(r.id, "fixture SQL row id");
+        return [r.id, r] as const;
+      }));
     };
     try {
       const insertRes = await callTool(client, "insert_isolated_sql_row", { storeId, stage: SQL_STAGE, table, row: { id: `${runId}-1`, run_id: runId, event_type: "single" } });
@@ -1908,6 +2008,11 @@ async function runAllSuites(client: Client, targetWsId: string) {
       assertArray(queryRes.rows, "query_isolated_sql.rows", 1);
       assertEqual(Number(queryRes.rows[0].n), 3, "query_isolated_sql count");
       ok("query_isolated_sql", "Read-only count query returned 3");
+      const filteredCount = await callTool(client, "count_isolated_sql_rows", {
+        storeId, stage: SQL_STAGE, table, filters: [{ column: "run_id", operator: "eq", value: runId }],
+      });
+      assertEqual(filteredCount.count, 3, "count_isolated_sql_rows agrees with query");
+      ok("count_isolated_sql_rows", "Verified a filtered count against the SQL result");
 
       const execRes = await callTool(client, "execute_isolated_sql", { storeId, stage: SQL_STAGE, sql: `DELETE FROM ${table} WHERE run_id = $1`, params: [runId], confirm: true });
       assertObject(execRes, "execute_isolated_sql");
@@ -1975,11 +2080,16 @@ async function runAllSuites(client: Client, targetWsId: string) {
     for (const target of ["gate", "dashboards"] as const) {
       const catalog = await callTool(client, "fusebase_discover_operations", { target, limit: 1 });
       assertArray(catalog.operations, `${target} discovery operations`, 1);
+      assertNumber(catalog.total, "catalog total");
       assert(catalog.total > 0, `${target} operation catalog is nonempty`);
+      assertObject(catalog.operations[0], "first operation");
       const opId = catalog.operations[0].name;
+      assertString(opId, "operation name");
       const schema = await callTool(client, "fusebase_discover_operations", { target, opId, schemaMode: "both" });
       assertObject(schema.inputSchema, `${target} input schema`);
       assertObject(schema.outputSchema, `${target} output schema`);
+      assertObject(schema.requiredPrompts, "required prompts");
+      assertArray(schema.requiredPrompts.groups, "required prompt groups", 1);
       const guidance = await callTool(client, "fusebase_discover_operations", { target, promptGroups: schema.requiredPrompts.groups });
       assertObject(guidance.guidance, `${target} required guidance`);
     }
