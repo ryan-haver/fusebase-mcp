@@ -374,8 +374,10 @@ async function runAllSuites(client: Client, targetWsId: string) {
 
   const wsEmails = await callTool(client, "get_workspace_emails", { workspaceId: targetWsId });
   for (const address of Array.isArray(wsEmails) ? wsEmails : [wsEmails]) {
-    assertString(address.workspaceId, "get_workspace_emails.workspaceId");
-    assert(typeof address.notesEmail === "string" && address.notesEmail.includes("@"), "Expected workspace routing address");
+    assert(address.workspaceId === targetWsId, "Email routing data belongs to the requested workspace");
+    // The web API can return a routing alias without a domain. Never log the routing value.
+    assert(typeof address.notesEmail === "string" && address.notesEmail.trim().length > 0, "Expected an email-to-note alias or address");
+    assert(Number.isSafeInteger(address.userId) || (typeof address.userId === "string" && !!address.userId.trim()), "Expected a routing user ID");
   }
   ok("get_workspace_emails", "Validated routing email schema");
 

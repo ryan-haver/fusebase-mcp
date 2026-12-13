@@ -209,7 +209,7 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
 
   registerAnnotatedTool(server,
     "get_workspace_emails",
-    "Get the email-to-note addresses for a workspace. Sending emails to these addresses automatically creates pages in the workspace. Returns the dedicated email address and associated user.",
+    "Get email-to-note routing records for a workspace. Each includes a user ID and notesEmail, which can be an alias or a full address. If it is an alias, confirm the full address in FuseBase before using it.",
     {
       workspaceId: z.string().describe("Workspace ID"),
       profile: z.string().optional().describe("Agent profile to use for authentication"),
@@ -217,10 +217,14 @@ export function registerCollaborationCommunicationTools(server: McpServer, getCl
       const client = await getClient(profile);
       try {
         const emails = await client.getWorkspaceEmails(workspaceId);
-        // The web API also returns a single routing address. Preserve text clients' existing shape.
+        // The web API also returns a single alias. Preserve text clients' existing shape.
+        const records = Array.isArray(emails) ? emails : [emails];
+        if (workspaceId !== "default" && records.some(record => record.workspaceId !== workspaceId)) {
+          throw new Error("Email routing data returned for a different workspace. Check the requested ID.");
+        }
         return {
           content: [{ type: "text" as const, text: JSON.stringify(emails) }],
-          structuredContent: { emails: Array.isArray(emails) ? emails : [emails] },
+          structuredContent: { emails: records },
         };
       } catch (error) {
         return errorResult(error);

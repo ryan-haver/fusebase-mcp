@@ -291,8 +291,9 @@ export interface FusebaseWorkspaceInfo {
 
 export interface FusebaseWorkspaceEmail {
   workspaceId: string;
+  /** May be just the routing alias. Never infer an email domain. */
   notesEmail: string;
-  userId: number;
+  userId: number | string;
   [key: string]: unknown;
 }
 

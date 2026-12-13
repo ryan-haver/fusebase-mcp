@@ -17,8 +17,8 @@ const query = async (name: string) => {
 };
 
 it.each([
-  { label: "current", contacts: address, entities: directory, limits: quota, permissions: [] },
-  { label: "legacy", contacts: [address], entities: [{ id: "1", type: "folder", title: "Test" }], limits: [], permissions: {} },
+  { label: "current", contacts: { ...address, notesEmail: "route" }, entities: directory, limits: quota, permissions: [] },
+  { label: "legacy", contacts: [{ ...address, userId: "1" }], entities: [{ id: "1", type: "folder", title: "Test" }], limits: [], permissions: {} },
 ])("preserves $label workspace text and delivers validated SDK outputs", async ({ contacts, entities, limits, permissions }) => {
   const usage = { deadlineDates: limits, reminders: limits };
   const roles = { workspaceMembers: [], permissions, orgMembers: [], users: [], avatars: [], usage: {} };
@@ -28,10 +28,19 @@ it.each([
     getTaskUsage: async () => usage,
     getOrgPermissions: async () => ({ ...roles, invites: [{ url: "private-invitation" }] }),
   }), { tier: "all" });
-  expect(await query("get_workspace_emails")).toEqual({ text: contacts, structured: { emails: [address] } });
+  expect(await query("get_workspace_emails")).toEqual({ text: contacts, structured: { emails: Array.isArray(contacts) ? contacts : [contacts] } });
   expect(await query("get_mention_entities")).toEqual({ text: entities, structured: { entities } });
   expect(await query("get_task_usage")).toEqual({ text: usage, structured: usage });
   expect(await query("get_org_permissions")).toEqual({ text: roles, structured: roles });
+});
+
+it("keeps routing details out of mismatched workspace results", async () => {
+  session = await startServer(fakeClient({
+    getWorkspaceEmails: async () => [address, { ...address, workspaceId: "other" }],
+  }), { tier: "all" });
+  const response = await session.mcp.callTool({ name: "get_workspace_emails", arguments: { workspaceId: "ws" } });
+  expect(response.isError).toBe(true);
+  expect(JSON.stringify(response)).not.toContain(address.notesEmail);
 });
 
 it("retains web tag metadata and gives code the same tag names as Gate", async () => {
