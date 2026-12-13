@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { guideArticle, guideLinks } from "../../src/guide-html.js";
+import { createGuideConverter, guideArticle, guideLinks } from "../../src/guide-html.js";
 
 describe("public guide HTML", () => {
   it("discovers canonical article links in order, excluding categories, duplicates and other domains", () => {
@@ -30,6 +30,57 @@ describe("public guide HTML", () => {
     expect(html).toContain("<td>Example</td>");
     expect(html).toContain('<iframe src="https://example.org/">');
     expect(html).not.toMatch(/Feedback|Index|ignore|Theme|Wrong article/);
+  });
+
+  it("selects the current article body without the page header, sidebar or lightbox", () => {
+    const { title, html } = guideArticle(`<main><article>
+      <a href="/guides/">Back to guides</a><header><h1>My article</h1><p>Guide details</p></header>
+      <aside>In this guide</aside><div class="guide-body rounded"><p>Steps</p><pre><code>ls</code></pre></div>
+      <div class="guide-lightbox">Next image</div></article></main>`);
+    expect(title).toBe("My article");
+    expect(html).toBe("<p>Steps</p><pre><code>ls</code></pre>");
+  });
+
+  it("keeps the flat CLI guide introduction and code without duplicate labels or navigation", () => {
+    const { title, html } = guideArticle(`<main><astro-island><div class="hero-wash">
+      <a href="/guides/">Back to guides</a><p>Installing</p><h1>Installing</h1><p>Start here</p></div>
+      <section><h2>Steps</h2><button>Copy</button><pre><code>install</code></pre></section>
+      <aside>On this page</aside><a href="/guides/">Back to guides</a></astro-island></main>`);
+    expect(title).toBe("Installing");
+    expect(html).toContain("<p>Start here</p>");
+    expect(html).toContain("<pre><code>install</code></pre>");
+    expect(html).not.toMatch(/Back to guides|Installing|On this page|Copy/);
+  });
+
+  it("keeps the custom CLI tutorial introduction, list and code examples clean", () => {
+    const { html } = guideArticle(`<article><a href="/guides/apps/">Back to Apps</a>
+      <header><p>Apps</p><h1>Setup</h1><p>Start here</p><div>Read time</div></header>
+      <aside><h2>On this page</h2></aside><section><ol><li>1. First</li><li>2. Next</li></ol>
+      <code>site<a href="https://example.org">.org</a></code><aside>Important advice</aside></section></article>`);
+    const markdown = createGuideConverter().turndown(html);
+    expect(markdown).not.toMatch(/Back to|Read time|On this page|Apps|Setup/);
+    expect(markdown).toContain("Start here");
+    expect(markdown).toMatch(/1\. +First\n2\. +Next/);
+    expect(markdown).toContain("`site.org`");
+    expect(markdown).toContain("Important advice");
+  });
+
+  it("keeps public tables, media, captions and relative article links usable offline", () => {
+    const { html } = guideArticle(`<div class="guide-body">
+      <table><tr><th></th><th>Role</th></tr><tr><td>Gate</td><td>Read | write</td></tr></table>
+      <a href="../help/">Help</a><a href="#intro">Here</a><img data-src="/asset.png" alt="Asset">
+      <video src="/video.mp4"><track kind="captions" src="./captions.vtt"></video>
+      <audio><source src="/audio.mp3"></audio><iframe src="//example.org/watch"></iframe>
+    </div>`, "https://thefusebase.com/guides/basics/start/");
+    const markdown = createGuideConverter().turndown(html);
+    expect(markdown).toContain("|  | Role |\n| --- | --- |\n| Gate | Read \\| write |");
+    expect(markdown).toContain("[Help](https://thefusebase.com/guides/basics/help/)");
+    expect(markdown).toContain("[Here](#intro)");
+    expect(markdown).toContain("![Asset](https://thefusebase.com/asset.png)");
+    expect(markdown).toContain("[Video](https://thefusebase.com/video.mp4)");
+    expect(markdown).toContain("[Captions](https://thefusebase.com/guides/basics/start/captions.vtt)");
+    expect(markdown).toContain("[Audio](https://thefusebase.com/audio.mp3)");
+    expect(markdown).toContain("[Embedded content](https://example.org/watch)");
   });
 
   it.each([

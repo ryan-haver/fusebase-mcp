@@ -19,11 +19,14 @@ npm run hooks:install   # git config core.hooksPath .githooks
 
 ```bash
 npm run test:offline
+npm run test:guides                 # existing download and index, no credentials or network access
 npm run test:package -- --legacy-sdk   # clean install and separate v1.32.2 consumer, requires registry access
 npm run test:conformance             # isolated official protocol scenarios, requires registry access
 npm run test:providers               # loopback OAuth and OTLP, requires registry access
 npm run test:explorer                # needs Playwright Chromium, installed by npm run setup:browser
 ```
+
+Run `npm run guides:fetch` after building to download the public help center once. Set `FUSEBASE_GUIDES_DIR` consistently for a custom location. The optional `test:guides` check compares the downloaded index with the files on disk. It starts the built server over stdio in both protocol modes, verifies completion and exact article lookups, and compares every resource and paginated read with its source file. It never refreshes the cache.
 
 For [MCP v2](MCP-V2.md), the default unit client negotiates `2026-07-28`. After building, run `FUSEBASE_TEST_PROTOCOL=legacy npx vitest run` on POSIX or set `$env:FUSEBASE_TEST_PROTOCOL='legacy'` before `npx vitest run` on PowerShell to repeat the shared tests with 2025 negotiation. Protocol-specific tests always exercise their target revision. The CI minimum-Node Linux job runs both. The separate `--legacy-sdk` package check drives the packed server from an isolated SDK 1.32.2 client over stdio, sessionful and stateless HTTP, and legacy SSE. The v1 package never ships with this project.
 

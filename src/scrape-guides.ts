@@ -6,7 +6,7 @@
  * in an organized folder structure. Subsequent runs detect changes
  * via SHA-256 hashing and only update modified content.
  *
- * Usage: npx tsx scripts/scrape-guides.ts [--force] [--sync-nlm <notebook-id>]
+ * Usage: npm run guides:fetch -- [--force] [--sync-nlm <notebook-id>]
  *   --force              Re-scrape all pages regardless of hash
  *   --sync-nlm <id>      Add guide URLs as sources to the specified NotebookLM notebook
  */
@@ -18,8 +18,8 @@ import { join, dirname } from 'node:path';
 import { guideFlags, guideHelp, guideHash, downloadArticle } from './guide-download.js';
 import { publicErrorMessage } from './error-redaction.js';
 import { atomicWrite } from './runtime-data.js';
-import { guideArticle, guideLinks } from './guide-html.js';
-import TurndownService from 'turndown';
+import { createGuideConverter, guideArticle, guideLinks } from './guide-html.js';
+import type TurndownService from 'turndown';
 import { guidesDir } from './guide-loader.js';
 import { parseGuideUrl } from './guide-url.js';
 
@@ -84,52 +84,6 @@ interface GuideLink {
     url: string;
     section: string;
     slug: string;
-}
-
-// ---------------------------------------------------------------------------
-// Turndown setup
-// ---------------------------------------------------------------------------
-
-function createTurndown(): TurndownService {
-    const td = new TurndownService({
-        headingStyle: 'atx',
-        codeBlockStyle: 'fenced',
-        bulletListMarker: '-',
-        emDelimiter: '*',
-        strongDelimiter: '**',
-    });
-
-    // Keep iframes as HTML (embedded content)
-    td.addRule('iframe', {
-        filter: 'iframe',
-        replacement(_content, node) {
-            const el = node as unknown as HTMLIFrameElement;
-            const src = el.getAttribute('src') || '';
-            return src ? `\n\n[Embedded content](${src})\n\n` : '';
-        },
-    });
-
-    // Convert figure/figcaption
-    td.addRule('figure', {
-        filter: 'figure',
-        replacement(content) {
-            return `\n\n${content.trim()}\n\n`;
-        },
-    });
-
-    // Better image handling — preserve alt text and src
-    td.addRule('img', {
-        filter: 'img',
-        replacement(_content, node) {
-            const el = node as unknown as HTMLImageElement;
-            const src = el.getAttribute('src') || el.getAttribute('data-src') || '';
-            const alt = el.getAttribute('alt') || '';
-            if (!src) return '';
-            return `![${alt}](${src})`;
-        },
-    });
-
-    return td;
 }
 
 // ---------------------------------------------------------------------------
@@ -225,7 +179,7 @@ async function scrapeGuide(
 ): Promise<{ url: string; markdown: string; title: string } | null> {
     try {
         const html = await fetchWithRetry(link.url);
-        const { title: rawTitle, html: contentHtml } = guideArticle(html);
+        const { title: rawTitle, html: contentHtml } = guideArticle(html, link.url);
         const title = rawTitle.replace(/\s+/g, ' ').trim();
 
         // Convert to markdown
@@ -468,7 +422,7 @@ async function main(): Promise<void> {
     }
 
     // Phase 2-3: Scrape and write
-    const td = createTurndown();
+    const td = createGuideConverter();
     const stats = await writeGuides(links, td, meta, force);
 
     // Check for removed pages

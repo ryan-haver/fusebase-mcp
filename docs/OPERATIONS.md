@@ -188,7 +188,13 @@ Compose publishes the port on loopback only and mounts `./data` at `/app/data`. 
 
 The [MCP workflows and interactive views](MCP-V2.md#guided-workflows-and-discovery) ship with the server. The separate FuseBase guides are optional. Run `node dist/scrape-guides.js` explicitly to download public articles. Set `FUSEBASE_GUIDES_DIR` in the **shell** for the downloader and the server. The default is `.cache/guides` beside the package. `--force` rewrites unchanged pages. `--sync-nlm NOTEBOOK` additionally sends guide URLs to NotebookLM through the local `nlm` CLI and requires explicit approval from the notebook owner.
 
-Use `list_guide_sections`, `search_guides` and `get_guide` offline. The search index examines up to 4096 entries with a 16 MiB body index and a 2 MiB limit per file. Check the reported indexed and available counts. `get_guide` accepts the same [chunking arguments](CONTENT.md#read-a-long-page) as `get_page_content`.
+Use `list_guide_sections`, `search_guides` and `get_guide` offline. The search index examines up to 4096 entries with a 16 MiB body index and a 2 MiB limit per file. Check the reported indexed and available counts. `get_guide` accepts the same [chunking arguments](CONTENT.md#read-a-long-page) as `get_page_content`. The downloader saves Markdown with links to images, videos and captions. Opening those links requires network access. Run `npm run test:guides` in a checkout to compare the server's results with the downloaded index and files.
+
+For a specific article, pass its public FuseBase guide URL, `fusebase://guides/{section}/{slug}` URI or relative path to `search_guides`. The lookup uses the local cache and makes no network request. An exact slug comes first, followed by exact titles and keyword matches. A section and slug together distinguish articles with the same filename. Keep percent escapes as returned.
+
+```json
+{"query":"https://thefusebase.com/guides/mcp/","includeLinks":true}
+```
 
 Use MCP resource discovery for `fusebase://status`, `fusebase://workspaces`, `fusebase://guides/index` and `fusebase://work/connectors`. Templates include the following.
 

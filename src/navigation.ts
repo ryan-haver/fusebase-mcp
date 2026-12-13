@@ -1,5 +1,6 @@
 import type { CallToolResult, McpServer, ResourceLink } from "@modelcontextprotocol/server";
 import { suggestions } from "./completion.js";
+import { isGuideSegment } from "./guide-url.js";
 import { object } from "./upstream-reply.js";
 
 type Field = "workspaceId" | "pageId" | "taskId" | "databaseId" | "dashboardId" | "viewId" | "rowUuid" | "portalId";
@@ -78,7 +79,8 @@ export function observeResults(server: McpServer, name: string, args: Record<str
     }
     function link(uri: string, label: unknown, mimeType = "text/markdown") {
       if (!args.includeLinks || links.length >= 10 || links.some(item => item.uri === uri)) return;
-      const title = typeof label === "string" && label.trim() ? label.trim().slice(0, 128) : "FuseBase resource";
+      const title = typeof label === "string" && label.trim()
+        ? label.trim().slice(0, 128).replace(/[\uD800-\uDBFF]$/, "") : "FuseBase resource";
       links.push({ type: "resource_link", uri, name: title, mimeType });
     }
     if (name === "list_workspaces") {
@@ -129,7 +131,9 @@ export function observeResults(server: McpServer, name: string, args: Record<str
       }
     } else if (name === "search_guides") {
       for (const guide of records(data.results)) {
-        if (id(guide.section) && id(guide.slug)) link(`fusebase://guides/${guide.section}/${guide.slug}`, guide.title);
+        if (isGuideSegment(guide.section) && isGuideSegment(guide.slug)) {
+          link(`fusebase://guides/${guide.section}/${guide.slug}`, guide.title);
+        }
       }
     } else {
       const ws = remember("workspaceId", args.workspaceId);

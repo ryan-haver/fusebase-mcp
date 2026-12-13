@@ -116,7 +116,7 @@ function tableOf(row: Element): Element | null {
 }
 
 function cellSpan(cell: Element): number {
-  return Math.max(1, Number(cell.getAttribute("colspan")) || 1);
+  return Math.min(1000, Math.max(1, Math.trunc(Number(cell.getAttribute("colspan"))) || 1));
 }
 
 /** One-line inline markdown of an element's children (captions, summaries, headings). */
@@ -176,7 +176,13 @@ function createTurndown(): TurndownService {
     replacement: (content) => (content.trim() ? `==${content}==` : content),
   });
 
-  // GFM tables. A table without a header row uses its first row as the header.
+  addTableRules(service);
+  addBlockRules(service);
+  return service;
+}
+
+/** GFM tables for both page and guide readers. Use the first row if no explicit header exists. */
+export function addTableRules(service: TurndownService) {
   service.addRule("tableCell", {
     filter: ["th", "td"],
     replacement(content, node) {
@@ -213,7 +219,9 @@ function createTurndown(): TurndownService {
       return `\n\n${content.replace(/^\n+/, "")}${caption ? `\n\n*${caption}*` : ""}\n\n`;
     },
   });
+}
 
+function addBlockRules(service: TurndownService) {
   // Hints → GitHub callouts (read back by markdown-parser.ts as hints of the same colour).
   service.addRule("hint", {
     filter: (node) => node.nodeName === "ASIDE" && node.classList.contains("hint"),
@@ -267,8 +275,6 @@ function createTurndown(): TurndownService {
       return src ? `\n\n[Embedded frame](${src})\n\n` : "";
     },
   });
-
-  return service;
 }
 
 /** Convert decoded page HTML to markdown for token-efficient document reading. */

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, mkdtempSync, rmSync, symlinkSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getGuideContent, guidesAvailable, listGuideSections, searchGuides } from "../../src/guide-loader.js";
+import { getGuideContent, guidesAvailable, listGuideSections, searchGuidePage, searchGuides } from "../../src/guide-loader.js";
 import { downloadArticle, guideFlags, guideHash } from "../../src/guide-download.js";
 import { startServer } from "./helpers/server.js";
 
@@ -55,6 +55,91 @@ describe("offline guide corpus", () => {
       const uri = "fusebase://guides/basics/pages";
       expect(result.content[1]).toMatchObject({ type: "resource_link", uri });
       expect((await s.mcp.readResource({ uri })).contents[0]).toMatchObject({ text: expect.stringContaining("Search and read") });
+    } finally { await s.close(); }
+  });
+
+  it("keeps an encoded guide slug identical in search, the index and the resource reader", async () => {
+    const slug = "management-of-visib%d1%96lity-status-for-portal-pages";
+    const uri = "fusebase://guides/basics/" + slug;
+    const body = "# Portal visibility\nManage published pages.";
+    writeFileSync(join(dir, "basics", slug + ".md"), body);
+    const s = await startServer();
+    try {
+      const result = await s.mcp.callTool({ name: "search_guides", arguments: { query: "portal visibility", includeLinks: true } });
+      expect(result.content[1]).toMatchObject({ type: "resource_link", uri, mimeType: "text/markdown" });
+      expect((await s.mcp.readResource({ uri: "fusebase://guides/index" })).contents[0]).toMatchObject({ text: expect.stringContaining("(" + uri + ")") });
+      expect((await s.mcp.readResource({ uri })).contents[0]).toMatchObject({ uri, text: body });
+      expect(searchGuides(slug)[0]?.slug).toBe(slug);
+    } finally { await s.close(); }
+  });
+
+  it("puts exact slugs and titles ahead of partial matches with stable paging", () => {
+    writeFileSync(join(dir, "basics", "mcp.md"), "# Connect a client\nA quick guide.");
+    writeFileSync(join(dir, "basics", "a.md"), "# MCP configuration\nConnect.");
+    writeFileSync(join(dir, "basics", "b.md"), "# MCP\nReference.");
+    expect(searchGuides("MCP").map(g => g.slug)).toEqual(["mcp", "b", "a"]);
+    expect(searchGuides("MCP configuration", 1)[0].slug).toBe("a");
+    expect(searchGuidePage("mcp.md", 1, 1)).toMatchObject({ total: 3, nextOffset: 2, results: [{ slug: "b" }] });
+  });
+
+  it("finds a saved guide by path or official URL without contacting the network", () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    mkdirSync(join(dir, "general"));
+    writeFileSync(join(dir, "general", "mcp.md"), "# Overview");
+    writeFileSync(join(dir, "basics", "mcp.md"), "# Installation\nA/B testing");
+    expect(searchGuides("A/B").map(g => g.relativePath)).toEqual(["basics/mcp.md"]);
+    for (const query of ["basics/mcp", "basics/mcp.md", "fusebase://guides/basics/mcp", "https://thefusebase.com/guides/basics/mcp/?ref=docs#client"]) {
+      expect(searchGuides(query).map(g => g.relativePath)).toEqual(["basics/mcp.md"]);
+    }
+    expect(searchGuides("https://thefusebase.com/guides/mcp/").map(g => g.relativePath)).toEqual(["general/mcp.md"]);
+    expect(searchGuidePage("fusebase://guides/basics/mcp", 1, 1)).toMatchObject({ total: 1, nextOffset: null, results: [] });
+    expect(searchGuides("https://example.org/guides/mcp/")).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("looks up a pasted link with a long fragment and returns the matching guide link", async () => {
+    writeFileSync(join(dir, "basics", "page.md"), "# First page");
+    const s = await startServer();
+    try {
+      const query = "https://thefusebase.com/guides/basics/page/#" + "heading-".repeat(30);
+      const result = await s.mcp.callTool({ name: "search_guides", arguments: { query, includeLinks: true } });
+      expect(result.structuredContent).toMatchObject({ count: 1, total: 1, results: [{ path: "basics/page.md" }] });
+      expect(result.content[1]).toMatchObject({ type: "resource_link", uri: "fusebase://guides/basics/page" });
+    } finally { await s.close(); }
+  });
+
+  it("does not substitute a page mentioning a missing guide for the requested article", () => {
+    const url = "https://thefusebase.com/guides/basics/missing/";
+    const uri = "fusebase://guides/basics/missing";
+    writeFileSync(join(dir, "basics", "links.md"), "# Links\n" + url + " " + uri);
+    expect(searchGuides(url)).toEqual([]);
+    expect(searchGuides(uri)).toEqual([]);
+  });
+
+  it("centers excerpts on the match after long Markdown separators", () => {
+    writeFileSync(join(dir, "basics", "table.md"), "# Data\n|" + "-".repeat(300) + "|\nA billing-cycle example");
+    expect(searchGuides("billing cycle")[0].snippet).toContain("billing-cycle");
+  });
+
+  it("keeps Unicode characters intact at excerpt boundaries", () => {
+    writeFileSync(join(dir, "basics", "emoji.md"), "# Emoji\n" + "a".repeat(211) + "📄" + "b".repeat(69) + "marker");
+    for (const query of ["emoji", "marker"]) {
+      const snippet = searchGuides(query)[0].snippet;
+      expect(snippet).toBe(Buffer.from(snippet).toString());
+      expect(snippet).toContain("📄");
+    }
+  });
+
+  it("does not split an emoji when shortening titles for the catalog or links", async () => {
+    const first = "a".repeat(127);
+    const title = first + "📄" + "b".repeat(382) + "📄";
+    writeFileSync(join(dir, "basics", "titles.md"), "# " + title);
+    const s = await startServer();
+    try {
+      const response = await s.mcp.callTool({ name: "search_guides", arguments: { query: "titles", includeLinks: true } });
+      expect(response.structuredContent).toMatchObject({ results: [{ title: title.slice(0, -2) }] });
+      expect(response.content[1]).toMatchObject({ type: "resource_link", name: first });
     } finally { await s.close(); }
   });
 

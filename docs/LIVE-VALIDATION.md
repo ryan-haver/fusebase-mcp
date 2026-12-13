@@ -27,14 +27,23 @@ response text only. It excludes wire framing and structured results.
 | Additional data checks during development | All seven selected stages passed, including 735 live assertions, 176 distinct tool calls by name and the leftover sweep. There were 24 skips. These overlap the baseline. |
 | Account checks | 16 assertions passed. Read, changed and restored the sidebar preference. Refreshed sign-in and verified the saved session from a new server process. The cleanup stage passed. |
 | Published preview [b496964](https://github.com/ryan-haver/fusebase-mcp/commit/b4969643f41f3237f9a2d0159dca1f506597dfa8) | All 12 stages and the leftover sweep passed. The run recorded 1,139 unit tests, 2,283 live assertions, 179 unique tool calls by name, 25 skipped checks and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49154291092) passed all 11 jobs. |
+| Published preview [901d7a7](https://github.com/ryan-haver/fusebase-mcp/commit/901d7a71fe52b921826dd122f63409e65f581033) | All 12 stages and the leftover sweep passed. The expanded run recorded 1,179 unit tests, 2,290 live assertions, 179 unique tool names called, 25 skips and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49169949588) passed all 11 jobs. The deployed dashboard matched this run. |
 | Focused checks | Separate tests covered server features, file reuse, portal invitation, token lifecycle, a store checkpoint and a hosted app. The connected FuseBase integration also verified a disabled flow and creation and removal of an empty folder. Both existing flows retained their project, version, status and folder assignment. |
 
-The four recorded runs above cover 181 distinct names. Focused checks add 14,
+The recorded runs above cover 181 distinct names. Focused checks add 14,
 including a standalone file download performed after the preview run.
 The evidence spans the baseline and subsequent changes. Do not add the assertion counts,
 treat an accepted write as a read-back, or apply a historical pass to a different commit.
 
 ### What was verified
+
+The [offline guide check](TESTING.md#offline-checks) passed for an existing cache of
+285 articles and a separate download from the [public help center](https://thefusebase.com/guides/).
+The downloader found 302 articles in 21 sections. After updating the extractor, both
+protocol modes reproduced all 1,345,860 bytes in 487 chunks each, and all 302 resource
+reads matched the files. A separate comparison verified that the Markdown retained
+media and caption links. Playback was outside the check.
+These results are separate from the live tool counts.
 
 | Area | Observations |
 | --- | --- |

@@ -3,10 +3,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { suggestions } from "./completion.js";
-import { parseGuideUrl } from "./guide-url.js";
+import { isGuideSegment, parseGuideUrl } from "./guide-url.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const segment = /^[a-z0-9][a-z0-9%-]{0,254}$/i;
 const maxFile = 2 * 1024 * 1024;
 const maxIndex = 16 * 1024 * 1024;
 const maxEntries = 4096;
@@ -36,7 +35,7 @@ function regularFile(file: string) {
 }
 
 function articlePath(root: string, section: string, slug: string) {
-  if (!segment.test(section) || !segment.test(slug)) return;
+  if (!isGuideSegment(section) || !isGuideSegment(slug)) return;
   const dir = path.join(root, section);
   if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
   const file = path.join(dir, slug + ".md");
@@ -67,6 +66,7 @@ interface Article {
   entry: GuideEntry;
   signature: string;
   body: string;
+  normalizedBody: string;
   indexed: boolean;
 }
 let cached = new Map<string, Article>();
@@ -75,13 +75,13 @@ function* guideFiles(root: string) {
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
   let count = 0;
   for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!dir.isDirectory() || !segment.test(dir.name)) continue;
+    if (!dir.isDirectory() || !isGuideSegment(dir.name)) continue;
     const section = dir.name;
     for (const file of fs.readdirSync(path.join(root, section), { withFileTypes: true })) {
       if (count >= maxEntries) return;
       if (!file.isFile() || !file.name.endsWith(".md")) continue;
       const slug = file.name.slice(0, -3);
-      if (!segment.test(slug)) continue;
+      if (!isGuideSegment(slug)) continue;
       const relativePath = section + "/" + file.name;
       const absolutePath = path.join(root, relativePath);
       const stat = regularFile(absolutePath);
@@ -127,11 +127,12 @@ function scan(root: string) {
     const frontmatter = header?.[1] ?? "";
     const body = markdown.slice(header?.[0].length ?? 0);
     const title = (label || /^title:\s*"(.+)"\s*$/m.exec(frontmatter)?.[1]?.replaceAll('\\"', '"') ||
-      /^#\s+(.+)$/m.exec(body)?.[1] || slug.replaceAll("-", " ")).trim().slice(0, 512);
+      /^#\s+(.+)$/m.exec(body)?.[1] || slug.replaceAll("-", " ")).trim().slice(0, 512).replace(/[\uD800-\uDBFF]$/, "");
     const url = parseGuideUrl(/^url:\s*"([^"]+)"/m.exec(frontmatter)?.[1] ?? "");
     const entry: GuideEntry = { section, title, slug, relativePath, absolutePath };
     if (url?.section === section && url.slug === slug) entry.url = url.url;
-    articles.set(absolutePath, { entry, signature, indexed, body: body.replace(/\s+/g, " ").trim() });
+    const plain = body.replace(/\s+/g, " ").trim();
+    articles.set(absolutePath, { entry, signature, indexed, body: plain, normalizedBody: normalize(plain) });
   }
   return articles;
 }
@@ -154,16 +155,57 @@ function normalize(value: string) {
   return value.toLowerCase().replace(/[-_\s]+/g, " ").trim();
 }
 
+/** A copied path selects a cached entry. It is never opened or fetched as a URL. */
+function lookupPath(query: string): string | undefined {
+  const source = query.trim();
+  if (/^(?:https:\/\/thefusebase\.com)?\/guides\//i.test(source)) {
+    const guide = parseGuideUrl(source);
+    if (guide) return guide.section + "/" + guide.slug + ".md";
+  }
+  const match = /^(?:fusebase:\/\/guides\/)?([^/]+)\/([^/]+?)(?:\.md)?$/i.exec(source);
+  if (match && isGuideSegment(match[1]) && isGuideSegment(match[2])) return match[1] + "/" + match[2] + ".md";
+}
+
+/** Normalization collapses runs of separators, including Markdown table dividers. */
+function sourceOffset(body: string, offset: number) {
+  if (!offset) return 0;
+  for (const word of body.matchAll(/[^ _-]+/g)) {
+    const length = word[0].toLowerCase().length;
+    if (offset < length) return word.index + offset;
+    offset -= length + 1;
+  }
+  return 0;
+}
+
+/** Include both halves of a Unicode character at an excerpt boundary. */
+function excerpt(body: string, first: number) {
+  let start = Math.max(0, first - 70);
+  let end = start + 220;
+  if (start && /[\uDC00-\uDFFF]/.test(body.charAt(start))) start--;
+  if (/[\uD800-\uDBFF]/.test(body.charAt(end - 1))) end++;
+  return (start ? "…" : "") + body.slice(start, end) + (body.length > end ? "…" : "");
+}
+
 /** Search exact phrases and multiword queries, preferring titles and slugs. */
 export function searchGuidePage(query: string, limit = 10, offset = 0) {
   const all = articles();
-  const phrase = normalize(query);
+  const pathQuery = lookupPath(query);
+  const target = pathQuery?.toLowerCase();
+  // A bare slash can also occur in a phrase such as "A/B".
+  const byPath = target && (/^(?:https:|fusebase:|\/guides\/)|\.md$/i.test(query.trim()) ||
+    all.some(a => a.entry.relativePath.toLowerCase() === target));
+  const filename = query.trim().replace(/\.md$/i, "");
+  const phrase = normalize(isGuideSegment(filename) ? filename : query);
   const terms = [...new Set(phrase.split(" ").filter(Boolean))];
-  const hits = all.flatMap(({ entry, body }) => {
-    const title = normalize(entry.title), slug = normalize(entry.slug), section = normalize(entry.section);
-    const text = normalize(body);
-    let score = title === phrase ? 200 : title.includes(phrase) ? 100 : text.includes(phrase) ? 15 : 0;
+  const hits = all.flatMap(({ entry, body, normalizedBody: text }) => {
+    if (byPath) {
+      if (entry.relativePath.toLowerCase() !== target) return [];
+      return [{ rank: Number(entry.relativePath === pathQuery), score: 0, entry, body, first: 0 }];
+    }
     if (!terms.length) return [];
+    const title = normalize(entry.title), slug = normalize(entry.slug), section = normalize(entry.section);
+    const rank = slug === phrase ? 2 : title === phrase ? 1 : 0;
+    let score = title.includes(phrase) ? 100 : text.includes(phrase) ? 15 : 0;
     for (const term of terms) {
       if (title.includes(term)) score += 20;
       else if (slug.includes(term)) score += 12;
@@ -173,12 +215,12 @@ export function searchGuidePage(query: string, limit = 10, offset = 0) {
     }
     const index = text.indexOf(phrase);
     const first = index >= 0 ? index : terms.map(term => text.indexOf(term)).find(i => i >= 0) ?? 0;
-    const start = Math.max(0, first - 70);
-    const snippet = (start ? "…" : "") + body.slice(start, start + 220) + (body.length > start + 220 ? "…" : "");
-    return [{ score, result: { ...entry, snippet } }];
+    return [{ rank, score, entry, body, first }];
   });
-  hits.sort((a, b) => b.score - a.score || a.result.relativePath.localeCompare(b.result.relativePath));
-  const results = hits.slice(offset, offset + limit).map(hit => hit.result);
+  hits.sort((a, b) => b.rank - a.rank || b.score - a.score || a.entry.relativePath.localeCompare(b.entry.relativePath));
+  const results = hits.slice(offset, offset + limit).map(({ entry, body, first }) => ({
+    ...entry, snippet: excerpt(body, sourceOffset(body, first)),
+  }));
   const next = offset + results.length;
   return {
     results, total: hits.length, nextOffset: next < hits.length ? next : null,

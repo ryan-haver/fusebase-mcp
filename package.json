@@ -73,6 +73,7 @@
     "test:sweep": "tsx tests/live/sweep-sandbox.ts",
     "coverage:tokens": "tsx scripts/token-coverage-report.ts",
     "guides:fetch": "node dist/scrape-guides.js",
+    "test:guides": "npm run build && node scripts/test-guides.mjs",
     "setup:browser": "playwright install chromium",
     "auth": "node dist/auth.js",
     "test:conformance": "npm run build && node scripts/test-conformance.mjs",

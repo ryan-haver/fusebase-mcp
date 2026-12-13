@@ -1062,10 +1062,10 @@ export function registerCoreTools(
 
   registerAnnotatedTool(server,
     "search_guides",
-    "Search downloaded FuseBase help articles by title, section and body. Returns excerpts and slugs for get_guide.",
+    "Search downloaded FuseBase help offline by title, slug, section or text. Paste a guide URL, resource URI or section/slug to find a specific article. Returns excerpts and slugs for get_guide.",
     {
-      includeLinks: z.boolean().optional().describe("Include up to 10 MCP resource links to downloadable guides when available."),
-      query: z.string().trim().min(1).max(200).describe("Phrase or keywords such as portal branding"),
+      includeLinks: z.boolean().optional().describe("Include up to 10 MCP resource links to local guides when available."),
+      query: z.string().trim().min(1).max(1024).describe("Keywords, slug, section/slug, cached path, FuseBase guide URL or fusebase://guides URI"),
       limit: z.number().int().min(1).max(50).default(10).describe("Maximum results per page"),
       offset: z.number().int().nonnegative().default(0).describe("Start at the previous nextOffset"),
     }, async ({ query, limit, offset }) => {
