@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1120" height="280" viewBox="0 0 1120 280" role="img" aria-labelledby="title">
+  <title id="title">FuseBase MCP</title>
+  <!-- The linked documents and stacked layers are shared with the project dashboard. -->
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".35">
+      <stop stop-color="#081430"/>
+      <stop offset=".64" stop-color="#102e50"/>
+      <stop offset="1" stop-color="#0a4057"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#14d6be" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#128ea8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="top" x2=".7" y2="1">
+      <stop stop-color="#83ffdc"/>
+      <stop offset="1" stop-color="#14d6bc"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#20aca6"/>
+      <stop offset=".5" stop-color="#24d5bf"/>
+      <stop offset=".5" stop-color="#079c95"/>
+      <stop offset="1" stop-color="#047a82"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".9" y2="1">
+      <stop stop-color="#396888"/>
+      <stop offset="1" stop-color="#152e55"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#183e65"/>
+      <stop offset=".5" stop-color="#305879"/>
+      <stop offset=".5" stop-color="#132d52"/>
+      <stop offset="1" stop-color="#173852"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop offset=".4" stop-color="white" stop-opacity="0"/>
+      <stop offset=".8" stop-color="white"/>
+    </linearGradient>
+    <mask id="field"><rect width="1120" height="280" fill="url(#fade)"/></mask>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1" fill="#8acddd" opacity=".34"/>
+    </pattern>
+    <path id="face" d="M72 79Q59 72 72 65l73-41q10-6 20 0l73 41q13 7 0 14l-73 41q-10 6-20 0Z"/>
+    <path id="side" d="M65.5 72v13q0 4 6.5 7l73 41q10 6 20 0l73-41q6.5-3 6.5-7V72Z"/>
+    <g id="lower" stroke-linejoin="round">
+      <use xlink:href="#side" fill="url(#edge)" stroke="#417599"/>
+      <use xlink:href="#face" fill="url(#blue)" stroke="#6a9bb7" stroke-width="1.1"/>
+      <path d="m79 90 8 4.5m6 3.5 4 2m6 3.5 4 2" stroke="#6ff4de" stroke-width="2.6" stroke-linecap="round"/>
+    </g>
+    <g id="pin" fill="#65f5da">
+      <circle r="9" opacity=".12"/>
+      <circle r="3.4"/>
+    </g>
+  </defs>
+  <rect width="1120" height="280" rx="20" fill="url(#sky)"/>
+  <ellipse cx="874" cy="140" rx="303" ry="227" fill="url(#light)"/>
+  <rect width="1120" height="280" rx="20" fill="url(#dots)" mask="url(#field)"/>
+  <g fill="none" stroke="#65d5d5" stroke-width="1.4" opacity=".52" stroke-linejoin="round">
+    <path d="M665 75h55l88 50M684 225h37l90-51M919 91l88-50h54M936 168l83 47h58M950 144h79l40-23h51"/>
+    <path d="m738 0 96 54m163 226-90-51m-199 51 64-36h49l67-38" opacity=".55"/>
+    <path d="m870 268-170-96 170-96 170 96z" stroke-dasharray="4 5"/>
+  </g>
+  <use xlink:href="#pin" x="720" y="75"/>
+  <use xlink:href="#pin" x="721" y="225"/>
+  <use xlink:href="#pin" x="1007" y="41"/>
+  <use xlink:href="#pin" x="1019" y="215"/>
+  <use xlink:href="#pin" x="1069" y="121"/>
+  <g transform="translate(692 8) scale(1.15)">
+    <use xlink:href="#lower" y="72"/>
+    <use xlink:href="#lower" y="36"/>
+    <use xlink:href="#side" fill="url(#rim)" stroke="#32e9c8"/>
+    <use xlink:href="#face" fill="url(#top)" stroke="#aaffea" stroke-width="1.4"/>
+    <g transform="matrix(1 .56 -1 .56 155 33)" fill="#0a2943">
+      <path d="M7 10q0-6 6-6h25l8 8v13q0 5-5 5h-6v4q0 5-5 5h-7v9H9q-2 0-2-3zm12 29h4v-7q0-6 6-6h6v-2h7v-5h-9q-14 0-14 14Z" fill-rule="evenodd"/>
+      <path d="M62 23v35q0 6-6 6H32l-9-9v-8h8v-5h9q9 0 9-9V21h10q3 0 3 2Z" fill="#fff9ed"/>
+    </g>
+  </g>
+  <g font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="60" y="68" font-family="Consolas, 'Liberation Mono', monospace" font-size="19" font-weight="bold" letter-spacing="3" fill="#73f1d8">MODEL CONTEXT PROTOCOL</text>
+    <text x="54" y="163" font-size="84" font-weight="700" letter-spacing="-4" fill="#fff">FuseBase<tspan fill="#73f1d8"> MCP</tspan></text>
+    <text x="59" y="221" font-size="30" letter-spacing="-.6" fill="#d8e8f4">Pages, tasks and tables in your AI client</text>
+  </g>
+</svg>

@@ -24,6 +24,7 @@
   },
   "files": [
     "dist",
+    "assets/readme.svg",
     "docs/TOOLS.md",
     "docs/OPERATIONS.md",
     "docs/MCP-V2.md",

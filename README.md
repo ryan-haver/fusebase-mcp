@@ -1,68 +1,75 @@
-# FuseBase MCP
+# ![FuseBase MCP](assets/readme.svg)
 
-[![CI](https://github.com/ryan-haver/fusebase-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ryan-haver/fusebase-mcp/actions/workflows/ci.yml)
-[Project dashboard](https://fusebase-mcp.thefusebase.app/) · [Tool reference](docs/TOOLS.md) · [MCP v2 features](docs/MCP-V2.md) · [Connections](docs/TOKEN-ROUTES.md) · [Content examples](docs/CONTENT.md) · [Operations](docs/OPERATIONS.md) · [Changes](CHANGELOG.md)
+[**Download RC1**](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) · [Quick start](#quick-start) · [Explore the tools](https://fusebase-mcp.thefusebase.app/tools) · [Project dashboard](https://fusebase-mcp.thefusebase.app/) · [Validation](#rc1-verification)
 
-Connect an MCP client to FuseBase pages, tasks, files, databases, portals and automations. This unofficial server combines FuseBase's hosted MCP services, collaborative web editor and local tools. Run it as a local subprocess or serve a team over Streamable HTTP.
+**FuseBase MCP** lets your AI client find a page, query a project table or turn meeting notes into tasks. This unofficial [Model Context Protocol](https://modelcontextprotocol.io/) server also works with files, portals and automations.
 
-**Start small.** The full catalog has 200 tools (36 core and 164 extended). The default local session loads core tools and lets the client add specific tools as needed. Administrators can pin a profile, enforce read-only access or publish an exact list of tools.
+**[3.0 RC1](#what-changes-in-30)** is the first release candidate. It adds [23 tools](https://fusebase-mcp.thefusebase.app/tools?feature=new) since [stable 2.2.0](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v2.2.0). The full catalog has **200 tools (36 core and 164 extended)**. The starter configuration enables 20 read-only tools.
 
-**MCP v2 is built in.** The server and FuseBase gateway clients use TypeScript SDK 2.x. Use `check_version` to see the negotiated protocol and available features without signing in. New clients can use `2026-07-28` discovery, interactive input, change subscriptions and background reads. Older clients still work.
+> **Upgrading from 2.x?** Back up your configuration, encrypted profile data and key together. Check the [upgrade notes](CHANGELOG.md#upgrading-from-2x) and try RC1 in a sandbox before switching a shared server.
 
 ## Choose your installation
 
-**3.0 RC1** is available as a [GitHub prerelease](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1). For an existing deployment, review the [upgrade notes](CHANGELOG.md) and try the candidate in a sandbox first. The [stable release](https://github.com/ryan-haver/fusebase-mcp/releases/latest) remains available.
+| Installation | What you get |
+| --- | --- |
+| [Desktop extension (.mcpb)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1.mcpb) | 20 read tools and 9 optional edits in hosts such as Claude Desktop |
+| [Portable plugin (.zip)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1-plugin.zip) | 20 read-only tools for Claude Code and other plugin hosts |
+| [Full server (.tgz)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1.tgz) | A local server with configurable tools, web sign-in and client setup commands |
+| [Docker or HTTP](#operate-a-shared-server) | A team service with a shared identity and a fixed HTTP tool list |
 
-- **Desktop extension or portable plugin**. Follow the [bundle guide](docs/BUNDLES.md) for a smaller, read-only starting set with Gate and Dashboards. A local build produces two installable archives, SHA-256 checksums and a CycloneDX dependency inventory.
-- **Full server**. Build from source below for configurable tools, web sessions or network deployment. See the [upgrade notes](CHANGELOG.md) before replacing an existing server.
+For the desktop extension or plugin, follow the [bundle setup guide](docs/BUNDLES.md). The bundles are unsigned. Compare each download with its entry in [SHA256SUMS](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/SHA256SUMS). The [CycloneDX inventory](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1.cdx.json) lists the production dependencies.
 
-## Connect in five minutes
+## Quick start
 
-### 1. Build from source
+### 1. Install the full server
 
-Use Node.js 22.19 or newer and npm. This example pins RC1. To follow ongoing development and receive updates with `git pull --ff-only`, omit `--branch v3.0.0-rc.1 --depth 1`.
+With **Node.js 22.19 or newer** and npm, put the downloaded `.tgz` in a new directory. Open a terminal there and inspect the starter tools before connecting a FuseBase account.
+
+```sh
+npm install --ignore-scripts ./fusebase-mcp-3.0.0-rc.1.tgz
+npx --no-install fusebase-mcp --version
+npx --no-install fusebase-mcp --starter --list-tools
+```
+
+With default settings, expect `3.0.0-rc.1` and `20 active · 20 available`.
+
+<details>
+<summary><strong>Build from the RC1 source instead</strong></summary>
 
 ```sh
 git clone --branch v3.0.0-rc.1 --depth 1 https://github.com/ryan-haver/fusebase-mcp.git
 cd fusebase-mcp
 npm ci --ignore-scripts
 npm run build
-node dist/index.js --help
+node dist/index.js --version
 ```
+
+In a checkout, use `node dist/index.js` in place of `npx --no-install fusebase-mcp` below. To follow ongoing development, omit `--branch v3.0.0-rc.1 --depth 1` when cloning.
+
+</details>
 
 ### 2. Choose a connection
 
-Set credentials in the server's environment or an untracked `.env` beside `package.json`. [The example file](https://github.com/ryan-haver/fusebase-mcp/blob/master/.env.example) has commented settings. Unset credentials you won't use. Never commit tokens or paste them into a chat.
+Give the server credentials through your MCP client's private environment settings. Desktop apps may start without your shell variables. In a checkout, you can also use an untracked [`.env` beside `package.json`](https://github.com/ryan-haver/fusebase-mcp/blob/v3.0.0-rc.1/.env.example). Keep credentials out of chat and version control.
 
-| What you want to do | What to configure |
-| --- | --- |
-| Search and read pages, create notes, inspect folders, members or portals | `FUSEBASE_GATE_TOKEN` from the [FuseBase MCP guide](https://thefusebase.com/guides/fusebase-ai/connect-external-ai-agents-to-fusebase-with-mcp/) |
-| Discover tables, read rows, edit cells and manage links | `FUSEBASE_DASHBOARDS_TOKEN` from [Dashboards MCP](https://thefusebase.com/guides/mcp/) |
-| Use both services | Set both tokens for the same organization or use `FUSEBASE_TOKEN` if the credential works for both |
-| Manage tasks, comments, automations, native editor blocks and schema edits | Configure a [local web session](docs/OPERATIONS.md#web-sessions-and-profiles) using `FUSEBASE_HOST` and `FUSEBASE_ORG_ID` |
-| Explore without connecting | `node dist/index.js --list-tools` |
+- **Pages, folders and members** — Set `FUSEBASE_GATE_TOKEN` to your [Gate token](https://thefusebase.com/guides/fusebase-ai/connect-external-ai-agents-to-fusebase-with-mcp/). Try `list_workspaces`.
+- **Tables, views and rows** — Set `FUSEBASE_DASHBOARDS_TOKEN` to your [Dashboards token](https://thefusebase.com/guides/mcp/). Try `list_dashboards`.
+- **Tasks, comments and collaborative edits** — Follow the [web sign-in guide](docs/OPERATIONS.md#web-sessions-and-profiles) with `FUSEBASE_HOST` and `FUSEBASE_ORG_ID`. Task tools such as `search_tasks` require [tools outside starter mode](#find-and-load-just-the-tools-you-need).
 
-Most token setups discover the tenant automatically. No browser installation is needed for tokens. Credentials determine what upstream operations are available. Check [route details](docs/TOKEN-ROUTES.md) for exceptions, including Markdown v3 availability.
-
-To [look up required permissions](docs/TOKEN-ROUTES.md#look-up-gate-permissions), call `fusebase_token_permission_catalog` with `{"operations":["getWorkspaceMarkdownNote","updateWorkspaceMarkdownNoteContent"]}`. It queries the Gate registry without running either operation. Check `check_session_health` for the current token's Markdown grants.
-
-```sh
-node dist/index.js --starter --doctor
-```
-
-The offline doctor checks configuration and credential presence. It never signs in. After connecting, run `check_session_health` in your MCP client to test configured connections independently.
+Tokens work without a browser. For both gateways, use two tokens from the same organization or set `FUSEBASE_TOKEN` if one credential covers both. See [connection details](docs/TOKEN-ROUTES.md) for permissions and hybrid profiles.
 
 ### 3. Add a local server
 
-Generate a read-only starter configuration with paths for this computer. Choose the format your client uses.
+Generate an entry with the correct paths for this computer. The generator prints absolute paths without reading credentials or editing files.
 
 ```sh
-node dist/index.js --client-config json
+npx --no-install fusebase-mcp --client-config json
 ```
 
-Use `json` for clients with `mcpServers`, `codex` for TOML, `vscode` for VS Code or `opencode` for OpenCode V2. Merge the printed entry into your [client settings](docs/OPERATIONS.md#local-clients-and-diagnostics) and restart the client. The generator reads no credentials and changes no files. Make sure the server can access the credentials you set in step 2.
+Choose `json` for `mcpServers` clients, `codex` for Codex TOML, `vscode` for VS Code or `opencode` for OpenCode V2. Merge the output into [your client settings](docs/OPERATIONS.md#local-clients-and-diagnostics) and restart the client. Keep the installation directory in place.
 
-Here is the equivalent JSON with example paths.
+<details>
+<summary><strong>Example JSON for a local checkout</strong></summary>
 
 ```json
 {
@@ -75,67 +82,103 @@ Here is the equivalent JSON with example paths.
 }
 ```
 
-The `--starter` flag pins one profile and offers 20 read tools across both gateways. It respects narrower administrator policies. Remove the flag to use the full server's configured policy, which allows edits and tier changes by default. For a larger read-only catalog use `FUSEBASE_READ_ONLY=true` with `FUSEBASE_TOOLS=all` or a [custom allowlist](docs/OPERATIONS.md#limit-the-tool-surface).
+</details>
 
-### 4. Try a real workflow
+### 4. Try a read-only workflow
 
-Ask your client to do the following.
+**With Gate**
 
-> Check my FuseBase connections. List my workspaces and wait for me to choose one. Find pages about onboarding, show the best three matches with their IDs, then summarize the page I pick. Make no changes.
+> Check my FuseBase connections. List my workspaces and let me choose one. Find the three best matches for “onboarding” and show their titles and IDs. Summarize the page I pick and cite it. Make no changes.
 
-For a Dashboards-only connection, start with `list_dashboards`. For a Gate connection, start with `list_workspaces`, then `search_pages`. Use the returned identifiers. The [database examples](docs/TOKEN-ROUTES.md#read-just-the-rows-and-columns-you-need) show how to query selected columns and rows without changing a shared view. [Content examples](docs/CONTENT.md) cover reading long documents, adding a table and updating a revision safely.
+**With Dashboards**
 
-## Use the new client features
+> List my tables and let me choose a view. Show its columns, then fetch five rows using only the columns I choose. Leave the shared view unchanged.
 
-- **Browse tools** with `search_tools`. Compatible hosts show an interactive explorer with connection filters, access hints and input and output schemas. Text clients receive the same results.
-- **Explore results** with local page filters, dashboard details and sortable database rows. The viewer works on the returned records and makes no extra API calls. All 200 tools expose structured output schemas.
-- **Follow a workflow** using the bundled skills for page research, table queries, discovery and editing. The starter includes the three read workflows.
-- **Review changes** in a form-capable client. The default asks before selected high-impact operations when the host supports it. For mandatory review of all writes, set `FUSEBASE_REVIEW=writes` and use a compatible client.
-- **Follow slow reads** using the Tasks extension. Capable clients can poll, subscribe to completion or cancel a pending read. Other clients get an inline response.
-- **Track changes** by subscribing to updated resources or [polling page and schema snapshots](docs/MCP-V2.md#poll-external-changes) from an Events client.
-- **Connect managed clients** with [OAuth read and write scopes](docs/OPERATIONS.md#oauth-access-for-managed-clients) and optional [HTTP Server Cards](docs/MCP-V2.md#server-cards).
+If the client cannot connect, run `npx --no-install fusebase-mcp --starter --doctor` for an offline check. Inside the client, use `check_version` to inspect negotiated features and `check_session_health` to test each configured connection online.
 
-The [feature guide](docs/MCP-V2.md) explains required client support, opt-in telemetry and routing, session limits and what to expect when upgrading.
+## What changes in 3.0
+
+RC1 uses **MCP TypeScript SDK 2.5.0** on the server and gateway clients. Each connection negotiates its own protocol. Modern clients can use `2026-07-28`, and earlier clients can continue with `2025-11-25`.
+
+- **Explore tools and results.** Browse schemas with `search_tools`, filter page matches or sort returned rows locally. All 200 tools expose output schemas for text and graphical clients.
+- **Follow a guided workflow.** Use the bundled skills for discovery, pages, tables and editing. Starter mode includes the first three.
+- **Run long reads in the background.** Track, subscribe to or cancel [nine supported reads](docs/MCP-V2.md#long-reads-and-change-notifications). Clients without Tasks support receive results inline.
+- **Track changes.** Follow resource links, subscribe to updates or [poll for external changes](docs/MCP-V2.md#poll-external-changes) to pages and schemas.
+- **Review edits.** [Preview a native Markdown replacement](docs/CONTENT.md#native-markdown-v3), check the revision, then confirm the draft. Set `FUSEBASE_REVIEW=writes` to require review of writes in a form-capable client.
+
+[Client compatibility](docs/MCP-V2.md#compatibility) · [MCP features](https://fusebase-mcp.thefusebase.app/capabilities) · [Page examples](docs/CONTENT.md) · [Table queries](docs/TOKEN-ROUTES.md#read-just-the-rows-and-columns-you-need)
 
 ## Find and load just the tools you need
 
-In a full server session with tier changes enabled, call these tools in order. The arguments below are the JSON objects to pass to each tool.
+The generated `--starter` configuration pins one profile and 20 reads across both gateways. Removing `--starter` restores the default local policy, which loads 36 core tools and **allows writes**. For a broader read-only catalog, set `FUSEBASE_READ_ONLY=true` and `FUSEBASE_TOOLS=all` or use a [tool allowlist](docs/OPERATIONS.md#limit-the-tool-surface).
+
+Check `canChangeTier` and `activeTools` at `fusebase://status`. In an unrestricted local session, `set_tool_tier` can load a few extra tools for one task.
+
+<details>
+<summary><strong>Example · Find three table tools, load them and return to core</strong></summary>
+
+Run these four calls in order.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `search_tools` | `{"query":"database rows","connection":"dashboards","readOnly":true}` | Relevant tools, required inputs and availability |
-| `search_tools` | `{"name":"get_database_schema"}` | The exact input and output schemas |
-| `set_tool_tier` | `{"tier":"focused","tools":["list_dashboards","get_database_schema","get_database_rows"]}` | Core plus those three tools |
-| `set_tool_tier` | `{"tier":"core"}` | Back to the default selection |
+| `search_tools` | `{"query":"database rows","connection":"dashboards","readOnly":true}` | Find matching reads |
+| `search_tools` | `{"name":"get_database_schema"}` | Inspect the input and output schemas |
+| `set_tool_tier` | `{"tier":"focused","tools":["list_dashboards","get_database_schema","get_database_rows"]}` | Add three table tools to core |
+| `set_tool_tier` | `{"tier":"core"}` | Return to core |
 
-`{"tier":"all"}` enables the full permitted catalog. If your client caches tool lists, reconnect with `FUSEBASE_TOOLS=all` or a fixed allowlist. Inspect `fusebase://status` for the current session's policy and counts. The [generated reference](docs/TOOLS.md) includes connection hints, inputs and effects for every tool.
+</details>
+
+Use `{"tier":"all"}` to load every permitted tool. If your client caches the list, set the policy before startup and reconnect. The [tool reference](docs/TOOLS.md) covers inputs, connections and effects for every tool.
+
+### Before editing
+
+- Check [Gate permissions](docs/TOKEN-ROUTES.md#look-up-gate-permissions) for native Markdown. After a timeout, read the page or agent thread before retrying.
+- Keep files in separate blocks. Classic page replacement stops if an [inline table could lose an attachment](docs/CONTENT.md#attachments-in-classic-tables).
+- **New [Gate uploads](docs/CONTENT.md#attach-a-stored-file-through-gate) are public**, even on private pages. Keep confidential files off that route.
 
 ## Operate a shared server
 
-Every caller shares the server's upstream identity. Run separate instances and storage for different trust boundaries. Start with read-only credentials, a narrow tool policy and a dedicated tenant. The HTTP transport pins one profile and disables sensitive local actions by default.
+Every caller shares the server's FuseBase identity. Isolate tenants with separate instances and data directories. This local example starts with read-only tools at `http://127.0.0.1:3000/mcp`.
 
 ```sh
-node dist/index.js --transport http --host 127.0.0.1 --port 3000
+npx --no-install fusebase-mcp --transport http --host 127.0.0.1 --port 3000 --starter
 ```
 
-Use `http://127.0.0.1:3000/mcp` for Streamable HTTP. Off loopback, configure a private `MCP_AUTH_TOKEN` for shared bearer access or configure the OAuth issuer, resource and public keys. Use TLS at the ingress. Modern HTTP uses a fixed, per-request tool set. Preview it with `node dist/index.js --transport http --list-tools`. Set `FUSEBASE_TOOLS=all` or an allowlist before startup to include database tools. See [routing and affinity](docs/OPERATIONS.md#choose-a-routing-model) before adding replicas. See the [deployment guide](docs/OPERATIONS.md) for Docker, health checks, audit events, metrics, limits and shutdown.
+Modern HTTP uses a fixed tool list. Choose it at startup and preview it with `--transport http --list-tools`. For remote access, use TLS and configure `MCP_AUTH_TOKEN` or [OAuth scopes](docs/OPERATIONS.md#oauth-access-for-managed-clients). See [Server Cards](docs/MCP-V2.md#server-cards) for client discovery. Review [routing, metrics and health checks](docs/OPERATIONS.md#network-deployment) before adding replicas.
+
+<details>
+<summary><strong>Run the pinned RC1 container over stdio</strong> · Linux x86-64</summary>
+
+Pass the tokens already set in your environment. The command runs the server until the client disconnects.
+
+```sh
+docker run --rm -i -e FUSEBASE_GATE_TOKEN -e FUSEBASE_DASHBOARDS_TOKEN ghcr.io/ryan-haver/fusebase-mcp:sha-cfe1002 --starter
+```
+
+For reproducible deployments, pin the [RC1 image digest](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1). The `preview` tag follows development. See [Docker and Compose](docs/OPERATIONS.md#docker) for storage and network setup.
+
+</details>
+
+## RC1 verification
+
+[**14 December 2026**](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) · [`cfe1002`](https://github.com/ryan-haver/fusebase-mcp/commit/cfe1002076a55ef5dd0899712d435edad168850e) · [11 CI jobs passed](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49248953504) · [Current dashboard](https://fusebase-mcp.thefusebase.app/validation)
+
+| Scope | RC1 result |
+| --- | --- |
+| Offline | 1,564 unit tests passed on Windows. Local clients exercised all 200 tools. |
+| Live sandbox | 2,289 assertions passed across 179 distinct tools. The final cleanup sweep passed. |
+| Protocol | 65 conformance checks passed. The packaged server also passed with a legacy SDK 1.32.2 client. |
+
+The live run reported **25 skipped checks** across suites. Automation testing was read-only. Email, account changes and some operations requiring dedicated fixtures were outside that run. The dashboard identifies the build behind its results.
 
 ## Verify and contribute
 
+From a source checkout, run the offline checks without replacing the dashboard's selected test record.
+
 ```sh
-npm run test:offline
-npm run test:offline -- --archive-only   # keep the dashboard's selected run
-npm run test:coverage   # all TypeScript files under src/
-npm run test:package
-npm run test:explorer   # requires Playwright Chromium
-npm run bundle     # optional desktop and plugin builds
+npm run test:offline -- --archive-only
 ```
 
-The offline suite builds, type-checks, lints, verifies the generated inventory and runs isolated tests. The package smoke test installs a production tarball in a temporary consumer and can contact the npm registry. **Live tests can create, change or delete records and send email.** Read [Testing](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md) before using them.
+The suite builds, type-checks, lints, measures [coverage](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md#server-coverage) and audits the tool catalog. **Live tests can change or delete data and send email.** Read the [testing guide](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md) before running them.
 
-- [Contributing](https://github.com/ryan-haver/fusebase-mcp/blob/master/CONTRIBUTING.md) and [security reporting](SECURITY.md)
-- [Server coverage and thresholds](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md#server-coverage)
-- [Upstream contract review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/UPSTREAM-COMPATIBILITY.md)
-- [Live verification and remaining gaps](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md) and [dashboard guide](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/DASHBOARD.md). The [published results](https://fusebase-mcp.thefusebase.app/validation) cover the revision shown there.
-
-Licensed under the [MIT License](LICENSE).
+[Contributing](https://github.com/ryan-haver/fusebase-mcp/blob/master/CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

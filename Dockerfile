@@ -24,6 +24,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
 COPY --from=builder /app/dist ./dist
 COPY --from=builder --chown=node:node /app/.cache/guides ./.cache/guides
 COPY README.md LICENSE CHANGELOG.md SECURITY.md ./
+COPY assets/readme.svg ./assets/
 COPY docs/TOOLS.md docs/MCP-V2.md docs/OPERATIONS.md docs/BUNDLES.md docs/CONTENT.md docs/TOKEN-ROUTES.md ./docs/
 VOLUME ["/app/data"]
 EXPOSE 3000

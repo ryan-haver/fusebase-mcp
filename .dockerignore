@@ -14,6 +14,7 @@
 !ui/common.ts
 !scripts/
 !scripts/build.mjs
+!assets/readme.svg
 !docs/
 !docs/TOOLS.md
 !docs/MCP-V2.md
