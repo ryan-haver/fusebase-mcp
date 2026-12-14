@@ -651,11 +651,12 @@ export function registerDatabaseDataTools(server: McpServer, getClient: ClientPr
         if (result.success === false) throw new Error("View creation failed. " + result.message);
         const viewId = result.data?.global_id;
         if (!viewId) throw new Error("View creation returned no ID. Check get_dashboard_detail before retrying.");
-        if ((representationType && representationType !== "table") || groupByColumnKey) {
+        const display = representationType ?? (groupByColumnKey ? "kanban" : "table");
+        if (display !== "table") {
           try {
             const configured = groupByColumnKey
-              ? await client.setViewGrouping(dashboardId, viewId, groupByColumnKey, representationType === "board" ? "board" : "kanban")
-              : await client.setViewRepresentation(dashboardId, viewId, representationType ?? "table");
+              ? await client.setViewGrouping(dashboardId, viewId, groupByColumnKey, display === "board" ? "board" : "kanban")
+              : await client.setViewRepresentation(dashboardId, viewId, display);
             if (configured.success === false) throw new Error(configured.message);
           } catch (error) {
             return {
@@ -665,7 +666,7 @@ export function registerDatabaseDataTools(server: McpServer, getClient: ClientPr
             };
           }
         }
-        return jsonResult({ ...result, viewId, representationType: representationType ?? (groupByColumnKey ? "kanban" : "table"), ...(groupByColumnKey ? { groupByColumnKey } : {}) });
+        return jsonResult({ ...result, viewId, representationType: display, ...(groupByColumnKey ? { groupByColumnKey } : {}) });
       } catch (error) {
         return errorResult(error);
       }

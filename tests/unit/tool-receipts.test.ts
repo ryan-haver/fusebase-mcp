@@ -89,6 +89,56 @@ describe("page receipts", () => {
 });
 
 describe("extended output contracts", () => {
+  it("requires a deliverable one-time value and never repeats an uncertain request", async () => {
+    const createToken = vi.fn();
+    const getPortalMagicLink = vi.fn();
+    server = await startServer(fakeClient({ createToken, getPortalMagicLink }), { tier: "all" });
+    const tokenArgs = { name: "unit", scopes: [], permissions: ["notes.read"] };
+    const portalArgs = { portalId: "portal-id", email: "qa@example.invalid" };
+    const marker = "unrelated-private-value";
+    const invalid = [
+      null, undefined, {}, true, "  ", "OK", { data: { token: "", url: "", details: marker } },
+      { success: false, token: marker, magicLink: "https://example.invalid/" + marker },
+      { data: { success: false, token: marker, url: "https://example.invalid/" + marker } },
+      { ok: true, data: { data: { success: false, token: marker } } },
+      { magicLink: null, url: "https://example.invalid/" }, { link: "http://example.invalid/" + marker },
+      { url: "https://name@example.invalid/" }, { url: "https://:" + marker + "@example.invalid/" },
+    ];
+    for (const value of invalid) {
+      createToken.mockResolvedValueOnce(value);
+      getPortalMagicLink.mockResolvedValueOnce(value);
+      const token = await server.callText("fusebase_token_create", tokenArgs);
+      const link = await server.callText("create_portal_magic_link", portalArgs);
+      expect(token.isError && link.isError).toBe(true);
+      expect(token.text).toMatch(/fusebase_token_list/);
+      expect(link.text).toMatch(/active links/);
+      expect(token.text + link.text).not.toContain(marker);
+    }
+    expect(createToken).toHaveBeenCalledTimes(invalid.length);
+    expect(getPortalMagicLink).toHaveBeenCalledTimes(invalid.length);
+  });
+
+  it("supports Gate and web envelopes without duplicating single-use results", async () => {
+    const marker = "synthetic-delivery-example";
+    const createToken = vi.fn().mockResolvedValue({ ok: true, data: { success: true, data: { token: marker } } });
+    const getPortalMagicLink = vi.fn();
+    server = await startServer(fakeClient({ createToken, getPortalMagicLink }), { tier: "all" });
+    const token = await server.mcp.callTool({
+      name: "fusebase_token_create", arguments: { name: "unit", scopes: [], permissions: ["notes.read"] },
+    });
+    expect(token.isError).toBeFalsy();
+    expect(JSON.stringify(token).split(marker)).toHaveLength(2);
+    const url = "https://example.invalid/" + marker;
+    for (const value of [url, { magicLink: url }, { link: url }, { magicLinkUrl: url }, { data: { url } }, { data: url }]) {
+      getPortalMagicLink.mockResolvedValueOnce(value);
+      const link = await server.mcp.callTool({
+        name: "create_portal_magic_link", arguments: { portalId: "portal-id", email: "qa@example.invalid" },
+      });
+      expect(link.isError).toBeFalsy();
+      expect(JSON.stringify(link).split(marker)).toHaveLength(2);
+    }
+  });
+
   it("retains one-time credentials once in text and returns separate receipts", async () => {
     const sentinel = "unit-test-single-use-example";
     const email = "sample@example.invalid";
@@ -99,11 +149,11 @@ describe("extended output contracts", () => {
     server = await startServer(fakeClient({
       createToken: async () => ({ token: sentinel }),
       invitePortalClient: async () => ({ userId: 42, magicLink: sentinel }),
-      getPortalMagicLink: async () => ({ url: sentinel }),
+      getPortalMagicLink: async () => ({ url: "https://example.invalid/" + sentinel }),
     }), { tier: "all" });
     const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
       ["fusebase_token_create", { name: "unit", scopes: [], permissions: ["notes.read"] },
-        { delivery: "text", permissionCount: 1, scopeCount: 0 }],
+        { delivery: "text", permissionCount: 1, scopeCount: 1 }],
       ["invite_portal_client", invitation, { userId: 42, portalId: "portal-id", hasSignInLink: true, isFullAccess: false }],
       ["create_portal_magic_link", { portalId: "portal-id", email }, { portalId: "portal-id", delivery: "text" }],
       ["fusebase_cli_secret_create", { appPath: "test", key: "SAMPLE" }, { success: true, exitCode: 0 }],

@@ -3,7 +3,7 @@
  * Keep this recursive schema off tools/list so the three core tools stay small.
  */
 import { z } from "zod";
-import type { ContentBlock, InlineSegment, TableCell } from "./content-schema.js";
+import type { ContentBlock, InlineSegment, TableBlock, TableCell } from "./content-schema.js";
 
 const text = z.string();
 const id = text.min(1);
@@ -74,11 +74,69 @@ const block: z.ZodType<ContentBlock> = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("outline") }),
 ]);
 
+/** Validate merges before editing. Every covered slot must be an explicit empty cell. */
+export function mergedCells(table: TableBlock) {
+  const covered = new Map<number, Set<number>>();
+  for (const [r, row] of table.rows.entries()) {
+    for (const [c, cell] of row.cells.entries()) {
+      if (!cell) continue;
+      const { colspan = 1, rowspan = 1 } = cell;
+      if (colspan === 1 && rowspan === 1) continue;
+      if (!Number.isSafeInteger(colspan) || !Number.isSafeInteger(rowspan) || colspan < 1 || rowspan < 1 ||
+          r + rowspan > table.rows.length || c + colspan > table.columns.length) {
+        throw new Error("Table spans must be positive whole numbers within the table.");
+      }
+      for (let y = r; y < r + rowspan; y++) {
+        const slots = covered.get(y) ?? new Set<number>();
+        for (let x = c; x < c + colspan; x++) {
+          if (y === r && x === c) continue;
+          if (table.columns[x]?.type === "attachment") {
+            throw new Error("A table merge cannot cover an attachment column. Leave its cells empty or use a separate file block.");
+          }
+          if (x >= table.rows[y].cells.length || table.rows[y].cells[x] || slots.has(x)) {
+            throw new Error("Overlapping or incomplete table merge. Put null in each covered cell.");
+          }
+          slots.add(x);
+        }
+        covered.set(y, slots);
+      }
+    }
+  }
+  return covered;
+}
+
+/** A native file cell has no verified encoder. Check the entire tree before any mutation. */
+export function assertWritableTables(blocks: ContentBlock[]): void {
+  for (const block of blocks) {
+    switch (block.type) {
+      case "table":
+        if (block.rows.some(row => row.cells.some((cell, index) => cell && (
+          cell.cellType === "attachment" || block.columns[index]?.type === "attachment" ||
+          ("type" in cell && cell.type === "tableCellAttachment") ||
+          ("attachmentGlobalId" in cell && Boolean(cell.attachmentGlobalId))
+        )))) {
+          throw new Error("Inline table attachment cells cannot be written safely. Use a file block outside the table or add the attachment in the FuseBase editor.");
+        }
+        mergedCells(block);
+        break;
+      case "grid":
+        for (const column of block.columns) assertWritableTables(column.children);
+        break;
+      case "step":
+      case "toggle":
+      case "collapsible-heading":
+        assertWritableTables(block.children);
+        break;
+    }
+  }
+}
+
 export function validateBlocks(blocks: unknown[]): ContentBlock[] {
   const result = children.safeParse(blocks);
   if (!result.success) {
     const issue = result.error.issues[0];
     throw new Error(`Invalid blocks.${issue.path.join(".")} (${issue.message}). Use Markdown or check docs/CONTENT.md.`);
   }
+  assertWritableTables(result.data);
   return result.data;
 }

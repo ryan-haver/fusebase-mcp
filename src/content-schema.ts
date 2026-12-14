@@ -364,6 +364,7 @@ export interface TableCellCollaborator {
   rowspan?: number;
 }
 
+/** Reserved for the editor. MCP rejects these cells before writing until native encoding is verified. */
 export interface TableCellAttachment {
   cellType: "attachment";
   /** Attachment global ID (from uploaded file) */

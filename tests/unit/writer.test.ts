@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addBlocksToDoc, docHasUpdate, withPageLock } from "../../src/yjs-ws-writer.js";
+import { addBlocksToDoc, docHasUpdate, withPageLock, writeContentViaWebSocket } from "../../src/yjs-ws-writer.js";
 import type { ContentBlock } from "../../src/content-schema.js";
 
 function build(blocks: ContentBlock[]): Y.Doc {
@@ -20,6 +20,25 @@ function view(doc: Y.Doc) {
 }
 
 describe("nested content is written, not replaced by placeholders (CON-3)", () => {
+  it("leaves the existing document intact when a later cell cannot be represented", async () => {
+    const doc = build([{ type: "paragraph", children: [{ text: "Existing" }] }]);
+    const previous = Y.encodeStateAsUpdate(doc);
+    const unsafe: ContentBlock[] = [
+      { type: "divider" },
+      { type: "table", columns: [{ text: "Source", type: "text" }], rows: [{ cells: [
+        { cellType: "attachment", attachmentGlobalId: "file", src: "/demo.txt" },
+      ] }] },
+    ];
+    try {
+      expect(() => addBlocksToDoc(doc, unsafe)).toThrow(/attachment cells/);
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(previous);
+      await expect(writeContentViaWebSocket("example.invalid", "w", "p", "", unsafe, { replace: true }))
+        .rejects.toThrow(/attachment cells/);
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it("writes a list inside a toggle as a real list container", () => {
     const doc = build([
       { type: "toggle", summary: [{ text: "More" }], children: [{ type: "list", style: "bullet", items: [{ children: [{ text: "nested item" }] }] }] },

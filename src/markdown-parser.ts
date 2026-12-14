@@ -161,7 +161,8 @@ function collectDefinitions(root: M.Root): { defs: Map<string, string>; defsSour
         defsSource += `[${node.label ?? node.identifier}]: x\n`;
       }
     } else if ("children" in node) {
-      for (const child of node.children) stack.push(child);
+      // The first matching definition wins. Visit children in document order on this LIFO stack.
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
     }
   }
   return { defs, defsSource: defsSource ? defsSource + "\n" : "" };

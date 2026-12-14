@@ -192,6 +192,12 @@ export async function startHttpServer(
   const legacy = new Map<string, { server: McpServer; transport: SSEServerTransport } & Activity>();
   const servers = new Set<McpServer>();
   const makeServer = () => { const server = createServer("legacy"); servers.add(server); return server; };
+  // A failed or partial SDK handshake may never call transport.onclose.
+  async function discard(server: McpServer) {
+    servers.delete(server);
+    try { await server.close(); }
+    catch { /* Keep the original result or connection error. */ }
+  }
   // Only this SDK entry understands the 2026 envelope, per-request cancellation and subscriptions.
   // It owns (and closes) the per-request servers. Never share a sessionful instance with it.
   const scope = randomUUID();
@@ -375,8 +381,7 @@ export async function startHttpServer(
             await server.connect(transport);
             await transport.handleRequest(req, res, body);
           } finally {
-            await server.close().catch(() => {});
-            servers.delete(server);
+            await discard(server);
             requests--;
           }
           return;
@@ -413,8 +418,12 @@ export async function startHttpServer(
           await transport.handleRequest(req, res, body);
           const current = transport.sessionId ? streamable.get(transport.sessionId) : undefined;
           if (current) { current.active = 0; current.lastUsed = Date.now(); }
-          else await server.close();
-        } catch (error) { await server.close().catch(() => {}); throw error; }
+          else await discard(server);
+        } catch (error) {
+          if (transport.sessionId) streamable.delete(transport.sessionId);
+          await discard(server);
+          throw error;
+        }
         finally { if (reserved) pending--; }
         return;
       }
@@ -430,7 +439,7 @@ export async function startHttpServer(
           legacy.delete(transport.sessionId);
         };
         try { await server.connect(transport); }
-        catch (error) { legacy.delete(transport.sessionId); await server.close().catch(() => {}); throw error; }
+        catch (error) { legacy.delete(transport.sessionId); await discard(server); throw error; }
         return;
       }
       if (req.method === "POST" && url.pathname === "/message") {
@@ -461,7 +470,7 @@ export async function startHttpServer(
         if (!session.active && !tools.active && Date.now() - Math.max(session.lastUsed, tools.lastFinished) >= idleMs) {
           expired++;
           sessions.delete(id);
-          void session.server.close().catch(() => {});
+          void discard(session.server);
         }
       }
     }
@@ -478,7 +487,7 @@ export async function startHttpServer(
       force = setTimeout(() => {
         httpServer.closeAllConnections();
         void modern.close().catch(() => {});
-        for (const server of servers) void server.close().catch(() => {});
+        for (const server of servers) void discard(server);
         resolve();
       }, shutdownMs);
       force.unref();
@@ -493,7 +502,7 @@ export async function startHttpServer(
         await whenToolsIdle(server);
         // Give the SDK a turn to flush the final tool result before closing its transport.
         await new Promise<void>(resolve => setImmediate(resolve));
-        await server.close().catch(() => {});
+        await discard(server);
       }));
       httpServer.closeIdleConnections();
       await stopped;

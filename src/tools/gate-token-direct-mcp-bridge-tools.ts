@@ -10,6 +10,7 @@ import { contentVersionField } from "./page-content.js";
 import { downloadWorkspaceFile } from "../attachments.js";
 import { fileContent } from "./file-content.js";
 import { gatePayload } from "../gate-bridge.js";
+import { rejectedResult } from "../upstream-reply.js";
 import { permissionLookup } from "../gate-permissions.js";
 import { listGateFiles, transferNote, trashItems } from "../gate-notes.js";
 
@@ -178,13 +179,13 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
     "fusebase_token_create",
     "Create a new FuseBase API token with specified scopes and permissions (secret token returned only once) via FuseBase Gate.",
     {
-      name: z.string().describe("Human-readable name or purpose for the token"),
+      name: z.string().trim().min(1).describe("Human-readable name or purpose for the token"),
       scopes: z.array(z.object({
-        scope_type: z.string().describe("Scope type (e.g. 'org' or 'client')"),
-        scope_id: z.string().describe("Scope target ID (e.g. organization ID or app client ID)"),
-      })).describe("Resource scopes to bind the token to"),
-      permissions: z.array(z.string()).describe("Permission strings (e.g. ['health.read', 'notes.read', 'isolated_store.read'])"),
-      expiresAt: z.string().optional().describe("Optional ISO 8601 expiration timestamp"),
+        scope_type: z.string().trim().min(1).describe("Scope type (e.g. 'org' or 'client')"),
+        scope_id: z.string().trim().min(1).describe("Scope target ID (e.g. organization ID or app client ID)"),
+      })).describe("Resource scopes to bind the token to. An empty list uses the verified organization scope."),
+      permissions: z.array(z.string().trim().min(1)).describe("Permission strings (e.g. ['health.read', 'notes.read', 'isolated_store.read'])"),
+      expiresAt: z.iso.datetime({ offset: true }).optional().describe("Optional ISO 8601 expiration timestamp with a timezone"),
       profile: z.string().optional().describe("Named authentication profile"),
     },
     async ({ name, scopes, permissions, expiresAt, profile }) => {
@@ -194,11 +195,18 @@ export function registerGateTokenDirectMcpBridgeToolsTools(server: McpServer, ge
           name,
           scopes,
           permissions,
-          expires_at: expiresAt || null,
+          expires_at: expiresAt ?? null,
         });
+        // Gate can wrap the operation's { success, data } a second time in { ok, data }.
+        const receipt = gatePayload(result);
+        const payload = gatePayload(receipt);
+        if (rejectedResult(result) || rejectedResult(receipt) || rejectedResult(payload) ||
+            typeof payload.token !== "string" || !payload.token.trim()) {
+          throw new Error("Gate returned no usable token. Check fusebase_token_list for the requested name and revoke any unusable token before retrying.");
+        }
         // Do not duplicate a one-time credential in structured output.
-        return { structuredContent: { delivery: "text", permissionCount: permissions.length, scopeCount: scopes.length },
-          content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }] };
+        return { structuredContent: { delivery: "text", permissionCount: permissions.length, scopeCount: scopes.length || 1 },
+          content: [{ type: "text" as const, text: JSON.stringify(result) }] };
       } catch (error) {
         return errorResult(error);
       }

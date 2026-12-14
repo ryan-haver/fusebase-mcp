@@ -33,6 +33,15 @@ The [contract review](UPSTREAM-COMPATIBILITY.md), [tool reference](TOOLS.md) and
 | DEC-25. Group membership and assigned workspace roles required unrestricted direct calls | Two read-only Gate tools validate scope, paginate matches and separate group roles from user access | gate-groups and documentation tests |
 | DEC-26. Prereleases would advance the stable image channel. Platform skips appeared in assertion totals | Use a preview tag for prereleases, record skipped tests separately and distinguish local test evidence from release totals | image channel, stage-counts and status generation checks |
 
+## December 14, 2026 release candidate review
+
+| Finding | Change | Verification |
+| --- | --- | --- |
+| DEC-27. Classic tables could lose attachments or merged positions during editing | Reject unsafe input before creation or mutation and inspect both row lists in the original editor snapshot. Preserve attachments on append. | Structured round trips, writer, decoder, editor synchronization and page content tests. [Native fixture requirements](TESTING.md#native-inline-table-attachment-example) |
+| DEC-28. Unit test totals obscured missing code paths | Measure all server source and enforce independent thresholds for the tool modules. Exercise the catalog with both MCP negotiation modes. | [Server coverage](TESTING.md#server-coverage), tool dispatch, catalog, transport and failure tests |
+| DEC-29. Unpublished checks replaced the selected dashboard result | Archive a local offline result separately with `--archive-only`. | Test runner options, stage policy and comparison of the selected evidence before and after the run |
+| DEC-30. Some writes accepted incomplete receipts or could be retried after uncertain outcomes | Validate response identities, revisions, scopes and sign-in links. Keep retries within the original deadline. | Tool receipts, client refresh, editor sync, portal contracts and write fallback tests |
+
 ## Earlier plans
 
 See [the November 3 review](REVIEW-2026-11-03.md) for the previous release. The following September plan describes its original scope.

@@ -15,6 +15,14 @@ npm run hooks:install   # git config core.hooksPath .githooks
 
 `git push --no-verify` bypasses the gate. Don't use it for normal work.
 
+## Native inline table attachment example
+
+The MCP rejects populated attachment cells before writing. To implement the native encoding, use a disposable, private QA workspace and a classic page created in the FuseBase editor. Include a short text column, an Attachment column, one empty cell, and one cell with a tiny synthetic text file. Record the expected filename, byte count and SHA-256. Keep the test independent of organization files, public uploads and production pages.
+
+Capture the table structure before and after attaching the file in the editor. Retain only a sanitized fixture with the table, columns, row order, cell types, child references and file metadata. Replace identifiers consistently and omit account data, signed URLs, authentication material and binary uploads. A screenshot or Markdown export cannot show the native Yjs relationships.
+
+Before lifting the guard, prove that encoding and decoding preserve the file reference, text and empty cells. In a fresh editor session, verify that the file opens, the downloaded digest matches, and an unrelated edit does not remove it. Check the same behavior for a nested table. Remove the QA workspace and check that it is absent. Never use a production page as a replacement test.
+
 ## Offline checks
 
 ```bash
@@ -60,12 +68,31 @@ fail before account tests start. The combined runner runs the selected offline c
 A failed check or a source change prevents entry into the live stages. Subsequent live stages
 still run after a live failure so cleanup can be assessed.
 
-Every invocation creates a new evidence run, archived under `.cache/test-runs/` and copied to
+By default, each invocation creates a new evidence run, archived under `.cache/test-runs/` and copied to
 `.cache/test-results.json`. It records selected stages, start/end, full commit, source-content hash,
 dirty status, Node version, stage outcomes and counts. Partial runs never inherit old stage results.
 Source changes during a run invalidate it. Dashboard data generation labels stale or incomplete
 records and does not count them as current passing assertions. Cloud health requires separate live evidence.
 After committing, rerun checks to bind results to the new commit before deployment.
+
+To verify a local change while preserving the dashboard's selected run, use
+`npm run test:offline -- --archive-only`. This mode writes a unique report under
+`artifacts/test-runs/` or `$FUSEBASE_TEST_ARTIFACT_DIR/test-runs/`. It requires
+`--offline`, which the npm script supplies. The default commit and push hooks
+continue to record the latest run for the dashboard.
+
+### Server coverage
+
+From a clean checkout, run `npm ci --ignore-scripts` and `npm test`. The normal suite includes the unit tests and the contract and failure cases in `tests/coverage/`. Both the offline unit stage and `npm run test:coverage` use V8 instrumentation and enforce these thresholds.
+
+| Scope | Lines | Functions | Statements | Branches |
+| --- | ---: | ---: | ---: | ---: |
+| All `src/**/*.ts`, including unimported files | 100% | 100% | 99.8% | 96.5% |
+| `src/tools/**/*.ts` | 100% | 100% | 100% | 100% |
+
+Open `artifacts/coverage/index.html` for a line-by-line report. The same directory contains `coverage-summary.json` and `coverage-final.json`. Set `FUSEBASE_TEST_ARTIFACT_DIR` to give each run a separate parent directory. To repeat the shared tests with legacy negotiation, run `FUSEBASE_TEST_PROTOCOL=legacy npm run test:coverage` on POSIX or set `$env:FUSEBASE_TEST_PROTOCOL='legacy'` before the command in PowerShell. Clear the variable afterward. Both runs must pass individually.
+
+The contract tests use linked SDK transports to negotiate both revisions. They check the catalog, call all 200 tools with local fixtures and simulate dependency failures for 192 handlers. The remaining eight perform local work or use separate error paths. A covered line records execution. To verify upstream behavior, use the live stages below and check the recorded revision, exclusions, write receipts and cleanup. Browser interfaces, the dashboard, provider integration, the packaged client and protocol conformance have separate checks.
 
 ## Live suites
 
@@ -105,6 +132,12 @@ It then disables/deletes the flow and verifies that both the flow and its runs a
 The broad data-validation suite uses the same execution checks by default. FuseBase's manual trigger emits
 an empty event; this test does not establish arbitrary webhook-payload forwarding.
 Run it under `op run` with the same sandbox configuration, separately from other live suites.
+Use an authorized QA runner and a disposable Activepieces project with the manual trigger
+and code pieces installed. The project needs permission to create, edit, publish, run,
+inspect execution history, disable and delete test flows. Both trigger tools use the
+FuseBase automation service. The compatibility name `fusebase_work_trigger_n8n` does
+not require a separate n8n account. Keep read-only checks separate from any run that
+verifies mutations.
 
 `npm run test:account -- --preferences --refresh-auth` explicitly tests the remaining
 account-wide operations. The preference check reads the original value, flips it, verifies it,

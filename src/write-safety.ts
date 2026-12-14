@@ -38,8 +38,8 @@ const CONNECT_ERROR_CODES = new Set([
   "ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
-/** 4xx statuses that do not guarantee the request was rejected without effect. */
-const AMBIGUOUS_4XX = new Set([408, 409, 425, 429]);
+/** Honor explicit access denials as well as ambiguous or throttled writes on every route. */
+const NO_FALLBACK_4XX = new Set([403, 408, 409, 425, 429]);
 
 function errorCode(err: unknown): string | undefined {
   const e = err as { code?: string; cause?: { code?: string } } | undefined;
@@ -53,7 +53,7 @@ function errorCode(err: unknown): string | undefined {
  */
 export function isSafeToRetryElsewhere(err: unknown): boolean {
   if (err instanceof FusebaseApiError) {
-    return err.status >= 400 && err.status < 500 && !AMBIGUOUS_4XX.has(err.status);
+    return err.status >= 400 && err.status < 500 && !NO_FALLBACK_4XX.has(err.status);
   }
   const code = errorCode(err);
   if (code && CONNECT_ERROR_CODES.has(code)) return true;
@@ -63,7 +63,7 @@ export function isSafeToRetryElsewhere(err: unknown): boolean {
   const gateHttp = /^HTTP (\d{3}) from /.exec(message);
   if (gateHttp) {
     const status = Number(gateHttp[1]);
-    return status >= 400 && status < 500 && !AMBIGUOUS_4XX.has(status);
+    return status >= 400 && status < 500 && !NO_FALLBACK_4XX.has(status);
   }
   return /Failed to obtain mcp-session-id|not configured with any tokens/i.test(message);
 }
@@ -74,6 +74,7 @@ export function isSafeToRetryElsewhere(err: unknown): boolean {
  */
 export function wsWriteNeverSent(error: string | undefined): boolean {
   if (!error) return false;
+  if (/^(?:JWT auth failed: Token request failed: |WebSocket upgrade failed: HTTP )(?:403|429)\b/.test(error)) return false;
   return (
     error.startsWith("JWT auth failed") ||
     error.startsWith("WebSocket upgrade failed") ||

@@ -2,6 +2,8 @@
 
 Search your workspace, summarize a page or inspect a table. These community builds start **read-only** and use FuseBase's hosted Gate and Dashboards services. They include the production dependencies. The client must supply Node.js 22.19 or later.
 
+Download the [3.0 RC1 assets](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) and the accompanying `SHA256SUMS`. The `.tgz` is the full server package for npm. Choose the `.mcpb` or `-plugin.zip` for clients that install bundles directly.
+
 | Choose | What you get |
 | --- | --- |
 | `.mcpb` for desktop extension hosts | 20 read tools, with 9 optional edits controlled by the **Read-only access** switch |
@@ -12,7 +14,7 @@ Search your workspace, summarize a page or inspect a table. These community buil
 
 Use a trusted source for the archive and its SHA-256 digest. These local builds are unsigned. A matching checksum verifies the file against that digest. Check your organization's policy on custom extensions and access to workspace data.
 
-From the folder containing the archives and checksum file, compare the hashes using one of these commands.
+From the folder containing the archives and checksum file, compare the hashes using one of these commands. For a GitHub release, use `SHA256SUMS` in place of the local build's `.sha256` file. The release file covers the server tarball, both bundles and the dependency inventory. When downloading just one file, compare its digest with the corresponding entry.
 
 - In PowerShell, run `Get-FileHash -Algorithm SHA256 -Path .\*.mcpb,.\*-plugin.zip` and compare the hashes to `Get-Content .\*.sha256`.
 - On macOS, run `shasum -a 256 -c fusebase-mcp-*.sha256` with all the listed files in the same folder. On Linux, use `sha256sum -c fusebase-mcp-*.sha256`.

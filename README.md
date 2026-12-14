@@ -11,6 +11,8 @@ Connect an MCP client to FuseBase pages, tasks, files, databases, portals and au
 
 ## Choose your installation
 
+**3.0 RC1** is available as a [GitHub prerelease](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1). For an existing deployment, review the [upgrade notes](CHANGELOG.md) and try the candidate in a sandbox first. The [stable release](https://github.com/ryan-haver/fusebase-mcp/releases/latest) remains available.
+
 - **Desktop extension or portable plugin**. Follow the [bundle guide](docs/BUNDLES.md) for a smaller, read-only starting set with Gate and Dashboards. A local build produces two installable archives, SHA-256 checksums and a CycloneDX dependency inventory.
 - **Full server**. Build from source below for configurable tools, web sessions or network deployment. See the [upgrade notes](CHANGELOG.md) before replacing an existing server.
 
@@ -18,10 +20,10 @@ Connect an MCP client to FuseBase pages, tasks, files, databases, portals and au
 
 ### 1. Build from source
 
-Use Node.js 22.19 or newer and npm.
+Use Node.js 22.19 or newer and npm. This example pins RC1. To follow ongoing development and receive updates with `git pull --ff-only`, omit `--branch v3.0.0-rc.1 --depth 1`.
 
 ```sh
-git clone https://github.com/ryan-haver/fusebase-mcp.git
+git clone --branch v3.0.0-rc.1 --depth 1 https://github.com/ryan-haver/fusebase-mcp.git
 cd fusebase-mcp
 npm ci --ignore-scripts
 npm run build
@@ -122,6 +124,8 @@ Use `http://127.0.0.1:3000/mcp` for Streamable HTTP. Off loopback, configure a p
 
 ```sh
 npm run test:offline
+npm run test:offline -- --archive-only   # keep the dashboard's selected run
+npm run test:coverage   # all TypeScript files under src/
 npm run test:package
 npm run test:explorer   # requires Playwright Chromium
 npm run bundle     # optional desktop and plugin builds
@@ -130,6 +134,7 @@ npm run bundle     # optional desktop and plugin builds
 The offline suite builds, type-checks, lints, verifies the generated inventory and runs isolated tests. The package smoke test installs a production tarball in a temporary consumer and can contact the npm registry. **Live tests can create, change or delete records and send email.** Read [Testing](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md) before using them.
 
 - [Contributing](https://github.com/ryan-haver/fusebase-mcp/blob/master/CONTRIBUTING.md) and [security reporting](SECURITY.md)
+- [Server coverage and thresholds](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md#server-coverage)
 - [Upstream contract review](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/UPSTREAM-COMPATIBILITY.md)
 - [Live verification and remaining gaps](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/LIVE-VALIDATION.md) and [dashboard guide](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/DASHBOARD.md). The [published results](https://fusebase-mcp.thefusebase.app/validation) cover the revision shown there.
 

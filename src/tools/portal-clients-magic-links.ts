@@ -3,6 +3,18 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ClientProvider } from "../client.js";
 import { errorResult, namedResult } from "./helpers.js";
+import { object, rejectedResult } from "../upstream-reply.js";
+
+// The web API can return the URL itself or a record. An empty success response
+// does not prove there is a link to give to the caller, and retrying can send mail.
+function hasSignInLink(value: unknown): boolean {
+  if (rejectedResult(value)) return false;
+  const candidate = object(value)
+    ? ("magicLink" in value ? value.magicLink : value.magicLinkUrl ?? value.link ?? value.url)
+    : value;
+  const url = typeof candidate === "string" && URL.parse(candidate);
+  return Boolean(url && url.protocol === "https:" && !url.username && !url.password);
+}
 
 export function registerPortalClientsMagicLinksTools(server: McpServer, getClient: ClientProvider): void {
   // === Portal Clients & Magic Links ===
@@ -62,9 +74,12 @@ export function registerPortalClientsMagicLinksTools(server: McpServer, getClien
       const client = await getClient(profile);
       try {
         const result = await client.getPortalMagicLink(portalId, email);
+        if (rejectedResult(result) || !hasSignInLink(object(result) && "data" in result ? result.data : result)) {
+          throw new Error("FuseBase returned no usable sign-in link. Check the portal's active links before retrying. The request may already have sent an email.");
+        }
         // Keep the sign-in URL in a single channel.
         return { structuredContent: { portalId, delivery: "text" },
-          content: [{ type: "text" as const, text: JSON.stringify(result ?? null) }] };
+          content: [{ type: "text" as const, text: JSON.stringify(result) }] };
       } catch (error) {
         return errorResult(error);
       }

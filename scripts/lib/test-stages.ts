@@ -8,7 +8,7 @@ export const OFFLINE: Stage[] = [
   { name: "Typecheck (src, scripts, tests)", command: "npx", args: ["tsc", "-p", "tsconfig.check.json"] },
   { name: "Lint", command: "npx", args: ["eslint", ".", "--max-warnings=0"] },
   { name: "Build", command: "node", args: ["scripts/build.mjs"] },
-  { name: "Unit tests", command: "npx", args: ["vitest", "run"] },
+  { name: "Unit tests", command: "npx", args: ["vitest", "run", "--config", "vitest.coverage.config.ts"] },
   { name: "Tool schema & README audit", command: "npx", args: ["tsx", "scripts/audit-tools.ts"] },
 ];
 

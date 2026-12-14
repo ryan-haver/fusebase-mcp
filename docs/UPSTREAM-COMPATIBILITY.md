@@ -1,5 +1,9 @@
 # FuseBase upstream compatibility review
 
+## December 14, 2026 schema check
+
+The standard identity returned 225 Gate and 28 Dashboards operations. Each operation had input and output schemas, and all local schema references resolved. The list and detail records agreed on all danger flags and on 252 of 253 schema versions. Dashboards listed `updateViewIntent` as `73c76505927c7e52`. Its summary, input, both and full detail responses all reported `3f6b080a80869b17`. Both records marked it dangerous. Check the operation detail and obtain upstream confirmation before pinning a version. Discovery did not execute the operation.
+
 ## December 13, 2026 live check
 
 Gate listed 225 operations and Dashboards listed 28. The standard Gate identity lacked the two native Markdown grants. A separate, short-lived identity restricted to those grants exposed all five native Markdown operations. Classic page reads, writes and attachments passed independently. See [live validation](LIVE-VALIDATION.md) for the limits of each run.

@@ -90,13 +90,17 @@ export class GateDirectory {
     return parse(op, z.array(workspaceMember), gateList(await this.read(op, { workspaceId }), "members", op));
   }
 
-  async clients(workspaceId: string) {
+  async portalMembers(workspaceId: string) {
     const op = "listPortalMembers";
     const members = parse(op, z.array(portalClient), gateList(await this.read(op, { workspaceId }), "members", op));
     if (members.some(member => member.workspaceId && member.workspaceId !== workspaceId)) {
       throw new Error("Portal members belong to an unexpected workspace.");
     }
-    return members.filter(member => member.orgRole === "client");
+    return members;
+  }
+
+  async clients(workspaceId: string) {
+    return (await this.portalMembers(workspaceId)).filter(member => member.orgRole === "client");
   }
 
   async portals(workspaceId?: string) {

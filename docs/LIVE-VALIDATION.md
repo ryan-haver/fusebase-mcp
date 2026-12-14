@@ -29,9 +29,11 @@ response text only. It excludes wire framing and structured results.
 | Published preview [b496964](https://github.com/ryan-haver/fusebase-mcp/commit/b4969643f41f3237f9a2d0159dca1f506597dfa8) | All 12 stages and the leftover sweep passed. The run recorded 1,139 unit tests, 2,283 live assertions, 179 unique tool calls by name, 25 skipped checks and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49154291092) passed all 11 jobs. |
 | Published preview [901d7a7](https://github.com/ryan-haver/fusebase-mcp/commit/901d7a71fe52b921826dd122f63409e65f581033) | All 12 stages and the leftover sweep passed. The expanded run recorded 1,179 unit tests, 2,290 live assertions, 179 unique tool names called, 25 skips and 21 tools only skipped. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49169949588) passed all 11 jobs. The deployed dashboard matched this run. |
 | Guide update [783cb74](https://github.com/ryan-haver/fusebase-mcp/commit/783cb74b9bba329c46c10801c51b4815f28a4867) | All 12 stages passed, including the cleanup sweep. The run recorded 1,192 unit tests, 2,294 live assertions, 179 unique tool names called, 25 skips and 21 tools only skipped. Both journals closed with 150 completed mutations in total. [CI](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49178288564) passed all 11 jobs. |
+| Markdown confirmation [dae8901](https://github.com/ryan-haver/fusebase-mcp/commit/dae8901cb9409c5dd06dddae44389f55b249b0b0) | All 12 stages passed with 1,198 unit tests and 2,289 live assertions. This run called 179 tool names and recorded 25 skips, including 21 tools only skipped. All 150 journaled changes were resolved. The cleanup sweep and [11 CI jobs](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49181124742) passed. |
+| Separate native Markdown check on dae8901 | All 106 checks passed with no skips. The test verified stale rejection, replacement at the current revision, private attachment reuse, byte equality and cleanup. This focused check is separate from the published 12 stages. |
 | Focused checks | Separate tests covered server features, file reuse, portal invitation, token lifecycle, a store checkpoint and a hosted app. The connected FuseBase integration also verified a disabled flow and creation and removal of an empty folder. Both existing flows retained their project, version, status and folder assignment. |
 
-The recorded runs above cover 181 distinct names. Focused checks add 14,
+The main runs above cover 181 distinct names. Focused checks add 14,
 including a standalone file download performed after the preview run.
 The evidence spans the baseline and subsequent changes. Do not add the assertion counts,
 treat an accepted write as a read-back, or apply a historical pass to a different commit.
@@ -72,9 +74,14 @@ These results are separate from the live tool counts.
   metadata, resource content and an append. Gate rejected the replacement with
   `CONFIRMATION_REQUIRED` before checking the stale revision. This check failed.
   The key was revoked, the workspace was removed and both listings returned to their
-  initial state. The [focused Markdown stage](TESTING.md#native-markdown) now verifies a
-  local preview before submitting each authorized replacement. Isolated HTTPS checks
-  verified conflict handling, replacement and private file reuse in JSON and SSE modes.
+  initial state. On dae8901 the [focused Markdown stage](TESTING.md#native-markdown)
+  verified both local previews. Gate rejected the confirmed stale revision and a fresh
+  read showed unchanged text and revision. The approved replacement advanced the
+  revision and matched the full draft. Reusing a private file kept the text intact
+  and a second download matched the original bytes. The temporary key was revoked
+  and the workspace removed. Fresh listings matched the original sets.
+  A private file on a Markdown page uses a different representation from an
+  [attachment in a classic table](TESTING.md#native-inline-table-attachment-example).
 - The CLI self-update used its dry run. Sidecars and secret declarations used local
   configuration. No real secret values were provisioned. The first hosted build failed
   after the old five-minute client timeout. The replacement build used the backend port

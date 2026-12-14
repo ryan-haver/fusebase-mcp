@@ -90,9 +90,11 @@ export function observeResults(server: McpServer, name: string, args: Record<str
         remember("databaseId", table.databaseId);
         const dash = remember("dashboardId", table.dashboardId);
         if (!dash) continue;
+        const tableName = (typeof table.name === "string" && table.name.trim()) || dash;
         for (const view of records(table.views)) {
           const key = remember("viewId", view.viewId, dash);
-          if (key) link(`fusebase://dashboards/${dash}/views/${key}/schema`, String(table.name) + " / " + String(view.name ?? key), "application/json");
+          const viewName = (typeof view.name === "string" && view.name.trim()) || key;
+          if (key) link(`fusebase://dashboards/${dash}/views/${key}/schema`, tableName + " / " + viewName, "application/json");
         }
       }
     } else if (name === "list_databases") {

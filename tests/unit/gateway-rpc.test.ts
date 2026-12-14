@@ -198,8 +198,16 @@ describe("upstream MCP transport", () => {
     expect(calls.filter(c => c === "notifications/initialized")).toHaveLength(2);
   });
 
+  it("stops after one renewed session if the gateway rejects the second handshake's session too", async () => {
+    const { bridge, calls } = upstream(() => new Response("Missing session", { status: 410 }));
+    await expect(bridge.toolCall("listWorkspaces")).rejects.toThrow(/session not found/);
+    expect(calls.filter(c => c === "initialize")).toHaveLength(2);
+    expect(calls.filter(c => c === "tool_call")).toHaveLength(2);
+  });
+
   it.each([
     ["wrong response id", (id: number) => reply(id + 1, { ok: true })],
+    ["whitespace only", () => new Response(" \n ")],
     ["missing result", (id: number) => Response.json({ jsonrpc: "2.0", id })],
     ["empty result", (id: number) => Response.json(rpc(id, {}))],
     ["business rejection", (id: number) => reply(id, { ok: false })],

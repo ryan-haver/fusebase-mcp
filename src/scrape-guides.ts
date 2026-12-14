@@ -101,18 +101,17 @@ async function sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
 }
 
-async function fetchWithRetry(url: string, retries = MAX_RETRIES): Promise<string> {
-    for (let attempt = 1; attempt <= retries; attempt++) {
+async function fetchWithRetry(url: string): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
         try {
             return await downloadArticle(url);
         } catch (err) {
-            if (attempt === retries) throw err;
+            if (attempt >= MAX_RETRIES) throw err;
             const delay = 1000 * Math.pow(2, attempt - 1);
-            console.warn(`  ⚠ Attempt ${attempt}/${retries} failed for ${url}, retrying in ${delay}ms...`);
+            console.warn(`  ⚠ Attempt ${attempt}/${MAX_RETRIES} failed for ${url}, retrying in ${delay}ms...`);
             await sleep(delay);
         }
     }
-    throw new Error('unreachable');
 }
 
 async function loadMeta(): Promise<ScrapeMeta> {
@@ -238,11 +237,11 @@ async function writeGuides(
 
         await mkdir(dirname(absPath), { recursive: true });
         if (!(await lstat(dirname(absPath))).isDirectory()) throw new Error('Guide section must be a real directory.');
-        if (!force && existing && existsSync(absPath)) {
+        if (existsSync(absPath)) {
             const file = await lstat(absPath);
             if (!file.isFile()) throw new Error('Guide destination must be a regular file.');
             // Older caches hashed the scrape time as well. Compare the normalized article on disk.
-            if (file.size <= 2 * 1024 * 1024 && guideHash(await readFile(absPath, 'utf8')) === hash) {
+            if (!force && existing && file.size <= 2 * 1024 * 1024 && guideHash(await readFile(absPath, 'utf8')) === hash) {
                 existing.hash = hash;
                 stats.unchangedCount++;
                 process.stdout.write('.');

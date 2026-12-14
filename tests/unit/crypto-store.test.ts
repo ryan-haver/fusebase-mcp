@@ -9,17 +9,20 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decryptData,
   encryptData,
   getEncryptionKey,
+  isEncryptedCookieFresh,
+  legacyProjectPaths,
   listConfiguredProfiles,
   loadCredentialStore,
   loadEncryptedCookie,
   loadEncryptedToken,
   resetKeyCache,
   saveEncryptedCookie,
+  saveCredentials,
   saveEncryptedToken,
 } from "../../src/crypto.js";
 
@@ -48,6 +51,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
   if (saved.dataDir === undefined) delete process.env.FUSEBASE_DATA_DIR;
   else process.env.FUSEBASE_DATA_DIR = saved.dataDir;
@@ -57,6 +62,51 @@ afterEach(() => {
 });
 
 describe("stored profile summaries", () => {
+  it("uses profile-specific cookie metadata and warns once for each old profile", () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console,"error").mockImplementation(()=>{});
+    process.env.FUSEBASE_SECRET_KEY = "test-only-passphrase";
+    expect(getEncryptionKey()).toEqual(crypto.createHash("sha256").update("test-only-passphrase").digest());
+    const host = "qa.invalid";
+    const meta = {host, cookieCount:1, cookies:[{name:"test",domain:host,expires:(Date.now()+86400000)/1000}]};
+    expect(isEncryptedCookieFresh()).toBe(false);
+    saveEncryptedCookie("no-metadata");
+    expect(isEncryptedCookieFresh()).toBe(false);
+    saveEncryptedCookie("a",meta);
+    saveEncryptedCookie("b",meta,"qa");
+    expect(isEncryptedCookieFresh()).toBe(true);
+    const snapshot = loadEncryptedCookie()!;
+    expect(isEncryptedCookieFresh(undefined, { ...snapshot, meta: { ...meta, cookies: [] } })).toBe(false);
+    for (const expires of [Number.NaN, Date.now() / 1000]) {
+      const cookies = [{ name: "test", domain: host, expires }];
+      expect(isEncryptedCookieFresh(undefined, { ...snapshot, meta: { ...meta, cookies } })).toBe(false);
+    }
+    vi.advanceTimersByTime(25*3600000);
+    warn.mockClear();
+    for (const name of [undefined,"qa","qa",undefined]) expect(isEncryptedCookieFresh(name)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0][0]).toContain("25h old");
+    expect(warn.mock.calls[1][0]).toContain("--profile=qa");
+  });
+
+  it("keeps optional account settings and returns no data for a damaged store", () => {
+    process.env.FUSEBASE_SECRET_KEY = Buffer.alloc(32, 3).toString("base64");
+    expect(getEncryptionKey()).toEqual(Buffer.alloc(32, 3));
+    const warn = vi.spyOn(console,"error").mockImplementation(()=>{});
+    expect(loadCredentialStore()).toBeNull();
+    expect(loadEncryptedToken()).toBeNull();
+    const creds = {qa:{email:"qa@example.invalid",password:"synthetic"}};
+    const proxy = {server:"https://proxy.invalid",username:"qa",password:"synthetic"};
+    saveCredentials(creds,proxy,"qa.invalid");
+    expect(loadCredentialStore()).toEqual({credentials:creds,proxy,host:"qa.invalid"});
+    saveCredentials({});
+    expect(loadCredentialStore()).toEqual({credentials:{},proxy:undefined,host:undefined});
+    for (const name of ["credentials","token"]) fs.writeFileSync(path.join(dir,name+".enc"), "v2:bad");
+    expect(loadCredentialStore()).toBeNull();
+    expect(loadEncryptedToken()).toBeNull();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("synthetic");
+  });
+
   it("includes token-only profiles without opening their stores", () => {
     fs.writeFileSync(path.join(dir, "token.enc"), "unopened-fixture");
     fs.writeFileSync(path.join(dir, "token_demo.enc"), "unopened-fixture");
@@ -82,6 +132,29 @@ describe("stored profile summaries", () => {
 });
 
 describe("v2 key (SEC-10)", () => {
+  it("rejects malformed keys and stops when it cannot check a previous encrypted file", () => {
+    const key = path.join(dir, ".key");
+    const encoded = Buffer.alloc(32, 17).toString("base64");
+    for (const broken of ["bad", encoded + "!", encoded + "=", "!" + encoded]) {
+      fs.writeFileSync(key, broken);
+      expect(() => getEncryptionKey()).toThrow(/expected 32 bytes/);
+      expect(fs.readFileSync(key, "utf8")).toBe(broken);
+    }
+    const other=path.join(dir,"isolated");
+    process.env.FUSEBASE_DATA_DIR=other;
+    expect(listConfiguredProfiles()).toEqual([]);
+    fs.mkdirSync(path.join(other,"cookie.enc"),{recursive:true});
+    expect(()=>getEncryptionKey()).toThrow(/Unable to check/);
+    expect(fs.existsSync(path.join(other,".key"))).toBe(false);
+  });
+  it("accepts a valid unpadded key without rewriting the file", () => {
+    const raw = Buffer.alloc(32, 19);
+    const key = path.join(dir, ".key");
+    const unpadded = raw.toString("base64").replace(/=$/, "");
+    fs.writeFileSync(key, unpadded + "\n");
+    expect(getEncryptionKey()).toEqual(raw);
+    expect(fs.readFileSync(key, "utf8")).toBe(unpadded + "\n");
+  });
   it("creates a random key file once and reuses it", () => {
     const key = getEncryptionKey();
     expect(key).toHaveLength(32);
@@ -139,6 +212,16 @@ describe("v2 key (SEC-10)", () => {
 });
 
 describe("legacy v1 files (SEC-10)", () => {
+  it("preserves the original legacy store if its migration is blocked", () => {
+    const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+    const file=path.join(dir,"credentials.enc");
+    const before=legacyEncrypt(JSON.stringify({credentials:{}}));
+    fs.writeFileSync(file,before);
+    fs.writeFileSync(path.join(dir,".key"),"short");
+    expect(loadCredentialStore()?.credentials).toEqual({});
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("could not migrate"));
+    expect(fs.readFileSync(file,"utf8")).toBe(before);
+  });
   it("reads a legacy cookie, backs it up once and re-encrypts it with the v2 key", () => {
     const file = path.join(dir, "cookie.enc");
     const legacy = legacyEncrypt(JSON.stringify({ cookie: "sid=old", meta: null, savedAt: new Date().toISOString() }));
@@ -153,6 +236,14 @@ describe("legacy v1 files (SEC-10)", () => {
     expect(fs.readFileSync(`${file}.legacy-bak`, "utf-8")).toBe(legacy);
   });
 
+  it("varies only the drive letter and checks the original path first on every platform", () => {
+    for (const original of ["/opt/Project", "\\\\server\\Share", "Project"]) {
+      expect(legacyProjectPaths(original)).toEqual([original]);
+    }
+    expect(legacyProjectPaths("D:\\Project")).toEqual(["D:\\Project", "d:\\Project"]);
+    expect(legacyProjectPaths("d:/Project")).toEqual(["d:/Project", "D:/Project"]);
+  });
+
   it.runIf(/^[a-z]:/i.test(PROJECT_ROOT))("reads files encrypted under the other drive-letter case", () => {
     const flipped = (PROJECT_ROOT[0] === PROJECT_ROOT[0].toUpperCase()
       ? PROJECT_ROOT[0].toLowerCase()
@@ -161,10 +252,30 @@ describe("legacy v1 files (SEC-10)", () => {
     expect(loadEncryptedToken()?.gateToken).toBe("g1");
   });
 
+  it("retains the original backup if an interrupted migration has to run again", () => {
+    const file = path.join(dir, "token.enc");
+    fs.writeFileSync(file, legacyEncrypt(JSON.stringify({ dashboardsToken: "second" })));
+    fs.writeFileSync(file + ".legacy-bak", "original-fixture");
+    expect(loadEncryptedToken()).toMatchObject({ dashboardsToken: "second", gateToken: undefined });
+    expect(fs.readFileSync(file + ".legacy-bak", "utf8")).toBe("original-fixture");
+    expect(fs.readFileSync(file, "utf8")).toMatch(/^v2:/);
+  });
+
   it("migrates the credential store", () => {
     fs.writeFileSync(path.join(dir, "credentials.enc"), legacyEncrypt(JSON.stringify({ credentials: { a: { email: "e" } } })));
     expect(loadCredentialStore()?.credentials).toEqual({ a: { email: "e" } });
     expect(fs.readFileSync(path.join(dir, "credentials.enc"), "utf-8").startsWith("v2:")).toBe(true);
+  });
+
+  it("keeps the profile list usable when one stored cookie is unreadable", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fs.writeFileSync(path.join(dir, "cookie_team.enc"), "v2:unreadable");
+    fs.writeFileSync(path.join(dir, "token_alpha.enc"), "unopened-fixture");
+    expect(listConfiguredProfiles()).toMatchObject([
+      { profile: "alpha", tokenStore: true, cookieStore: false },
+      { profile: "team", cookieStore: true, tokenStore: false },
+    ]);
+    expect(listConfiguredProfiles()[1]).not.toHaveProperty("ageHours");
   });
 
   it("returns null for a file no key can decrypt", () => {

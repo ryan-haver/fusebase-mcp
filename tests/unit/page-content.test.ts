@@ -234,6 +234,49 @@ describe("page reading and pagination", () => {
 });
 
 describe("validation before classic document mutations", () => {
+  it("rejects nested attachment cells before any page operation and preserves ordinary file blocks", async () => {
+    const createPage = vi.fn();
+    const appendPageContent = vi.fn();
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      session = await startServer(fakeClient({ createPage, appendPageContent }));
+      const attachment = { cellType: "attachment", attachmentGlobalId: "file-example", src: "/sample.txt" };
+      const table = {
+        type: "table", columns: [{ text: "File", type: "attachment" }], rows: [{ cells: [attachment] }],
+      };
+      const nested = { type: "grid", columns: [{ type: "gridCol", width: "auto", children: [
+        { type: "step", children: [{ type: "toggle", summary: [], children: [
+          { type: "collapsible-heading", level: 1, summary: [], children: [table] },
+        ] }] },
+      ] }] };
+      for (const blocks of [[table], [{ type: "divider" }, nested]]) {
+        for (const name of ["create_page", "append_page_content", "update_page_content"]) {
+          const args = name === "create_page" ? { workspaceId: "ws", title: "Fixture" } : ids;
+          const result = await session.callText(name, { ...args, blocks });
+          expect(result.isError).toBe(true);
+          expect(result.text).toMatch(/attachment cells.*file block/i);
+          expect(result.text).not.toContain(attachment.attachmentGlobalId);
+        }
+      }
+      expect(createPage).not.toHaveBeenCalled();
+      expect(appendPageContent).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      const supported = [{ ...table, rows: [{ cells: [null] }] }, { type: "file", fileId: "file-example" }];
+      expect(validateBlocks(supported)).toEqual(supported);
+      const textCell = { cellType: "text", children: [] };
+      expect(() => validateBlocks([{ ...table, rows: [{ cells: [textCell] }] }])).toThrow(/attachment cells/);
+      expect(() => validateBlocks([{ ...table, columns: [{ text: "Name", type: "text" }],
+        rows: [{ cells: [{ ...textCell, attachmentGlobalId: "file-example" }] }] }])).toThrow(/attachment cells/);
+      expect(() => validateBlocks([{ ...table, columns: [{ text: "Name", type: "text" }],
+        rows: [{ cells: [{ ...textCell, type: "tableCellAttachment" }] }] }])).toThrow(/attachment cells/);
+      expect(() => validateBlocks([{ ...table, columns: [{ text: "Name", type: "text" }, ...table.columns],
+        rows: [{ cells: [{ ...textCell, colspan: 2 }, null] }] }])).toThrow(/merge cannot cover an attachment/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("rejects malformed nested blocks and ambiguous content before a page can be created", async () => {
     const createPage = vi.fn();
     const appendPageContent = vi.fn();

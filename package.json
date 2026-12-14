@@ -1,6 +1,6 @@
 {
   "name": "fusebase-mcp",
-  "version": "3.0.0-beta.2",
+  "version": "3.0.0-rc.1",
   "description": "FuseBase MCP server for pages, tasks, files, databases, portals and automations. Supports Gate and Dashboards tokens, collaborative editing, stdio and Streamable HTTP.",
   "license": "MIT",
   "author": "Ryan Haver (https://github.com/ryan-haver)",
@@ -46,6 +46,7 @@
     "lint": "eslint . --max-warnings=0",
     "pretest": "npm run build",
     "test": "vitest run",
+    "test:coverage": "npm run build && vitest run --config vitest.coverage.config.ts",
     "pretest:watch": "npm run build",
     "test:watch": "vitest",
     "test:live": "tsx scripts/test-all.ts --live-only",
@@ -112,13 +113,14 @@
     "@types/node": "^22.0.0",
     "@types/turndown": "^5.0.6",
     "@types/ws": "^8.18.1",
+    "@vitest/coverage-v8": "5.1.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.14.0",
     "fflate": "0.8.4",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.70.1",
-    "vitest": "^5.0.1"
+    "vitest": "5.1.0"
   },
   "overrides": {
     "cross-spawn": "^7.1.2",

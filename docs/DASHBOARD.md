@@ -18,6 +18,8 @@ Profiles show the server's startup policy. A connection hint means at least one 
 
 ## Read the evidence
 
+For local development, `npm run test:offline -- --archive-only` checks the working tree without replacing the selected run. See [test reports](TESTING.md#offline-checks) for the output location.
+
 The [test runner](../scripts/test-all.ts) writes one selection to `.cache/test-results.json`. The generator reads only recognized stage names and explicitly selected fields. It excludes raw logs, skip reasons, account identifiers and fixture journals. Tool names must match the current catalog.
 
 - Only complete runs on the exact clean revision contribute totals. A mismatched, dirty, missing or unfinished run cannot verify cleanup or contribute activity badges.

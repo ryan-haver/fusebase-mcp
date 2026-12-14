@@ -94,6 +94,17 @@ function embedToHtml(obj: Record<string, unknown>): string {
     const label = d.name ?? d.value ?? "";
     return `<time${attr("datetime", d.value)}>${escapeHtml(String(label))}</time>`;
   }
+  if (key === "progress" && (typeof val === "number" || typeof val === "string")) {
+    const label = String(val).trim();
+    if (label) return escapeHtml(/^\d+(?:\.\d+)?$/.test(label) ? label + "%" : label);
+  }
+  if (key === "dropdown-list" && val && typeof val === "object") {
+    const { labels, selected } = val as Record<string, unknown>;
+    if (Array.isArray(labels) && typeof selected === "number") {
+      const choice = labels.find(label => label?.id === selected);
+      if (typeof choice?.name === "string") return escapeHtml(choice.name);
+    }
+  }
   return `[${escapeHtml(key)}]`;
 }
 
@@ -178,7 +189,81 @@ function buildStyleAttrs(align: unknown, color: unknown, indent: unknown): strin
 
 // ─── Tables ───
 
-const CURRENCY_SYMBOLS: Record<string, string> = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹" };
+const CURRENCY_SYMBOLS = new Map(Object.entries({
+  USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹",
+  dollar: "$", euro: "€", yen: "¥", yuan: "¥", rouble: "₽", pound: "£",
+  rupee: "₹", hryvnia: "₴", won: "₩", frank: "CHF ", real: "R$",
+}));
+
+function attachmentCell(block: Y.Map<unknown>): boolean {
+  return block.get("cellType") === "attachment" || block.get("type") === "tableCellAttachment"
+    || Boolean(block.get("attachmentGlobalId"));
+}
+
+/** Replacing clears the whole block map, including cells absent from the HTML projection. */
+export function assertReplaceableTables(doc: Y.Doc): void {
+  const blocks = doc.getMap("blocks");
+  const ctx = { blocks, visited: new Set<string>() };
+  const message = "Page may contain an attachment cell that cannot be safely replaced. No update sent. Append content or edit the table in FuseBase.";
+  const fileColumns = new Set<Y.Map<unknown>>();
+  const inspected = new Set<Y.Map<unknown>>();
+  const isFileReference = (type: unknown, id: unknown) =>
+    Boolean(id) && (!type || (typeof type === "string" && type.startsWith("tableCell")));
+  for (const table of blocks.values()) {
+    if (!(table instanceof Y.Map)) {
+      // A plain JSON block has no inspectable Yjs relationships. Never clear a
+      // table or a recognizable file cell just because the renderer skipped it.
+      if (table && typeof table === "object") {
+        const block = table as Record<string, unknown>;
+        if (block.type === "table" || block.columnType === "attachment" || block.cellType === "attachment" ||
+            block.type === "tableCellAttachment" ||
+            isFileReference(block.type, block.attachmentGlobalId)) {
+          throw new Error(message);
+        }
+      }
+      continue;
+    }
+    const type = table.get("type");
+    if (table.get("columnType") === "attachment") fileColumns.add(table);
+    // A partial snapshot may contain cells that no row currently references.
+    // Ordinary bookmarks and files can also carry an attachmentGlobalId.
+    if (table.get("cellType") === "attachment" || type === "tableCellAttachment" ||
+        isFileReference(type, table.get("attachmentGlobalId"))) {
+      throw new Error(message);
+    }
+    if (type !== "table") continue;
+    // A missing column may be the only missing marker of a file cell.
+    const columns = idList(table.get("columns")).map(id => {
+      const column = getBlock(ctx, id);
+      if (!column) throw new Error(message);
+      inspected.add(column);
+      return column;
+    });
+    if (!columns.length) throw new Error(message);
+    const hasFiles = columns.some(column => column.get("columnType") === "attachment");
+    if (hasFiles && !table.has("rows") && !table.has("rowsOrder")) throw new Error(message);
+    for (const field of ["rows", "rowsOrder"]) {
+      const list = table.get(field);
+      if (hasFiles && list !== undefined && !(list instanceof Y.Array) && !Array.isArray(list)) throw new Error(message);
+    }
+    const rows = new Set([...idList(table.get("rows")), ...idList(table.get("rowsOrder"))]);
+    const size = table.get("size") as { rows?: number } | undefined;
+    if (hasFiles && typeof size?.rows === "number" && size.rows > rows.size) throw new Error(message);
+    for (const row of rows) {
+      const children = getBlock(ctx, row)?.get("children");
+      if (hasFiles && !(children instanceof Y.Array) && !Array.isArray(children)) throw new Error(message);
+      const cells = idList(children);
+      if (cells.some((id, index) => {
+        const cell = getBlock(ctx, id);
+        return Boolean(id) && (columns[index]?.get("columnType") === "attachment" || (cell && attachmentCell(cell)));
+      })) {
+        throw new Error(message);
+      }
+    }
+  }
+  // A partial snapshot may list the column separately from its missing parent.
+  for (const column of fileColumns) if (!inspected.has(column)) throw new Error(message);
+}
 
 function selectNames(col: Y.Map<unknown> | undefined, selected: unknown[]): string {
   let options: unknown = col?.get("dbSelect");
@@ -200,6 +285,7 @@ function formatTimestamp(ts: unknown): { iso: string; label: string } | null {
 }
 
 function renderCell(ctx: Ctx, cell: Y.Map<unknown>, col: Y.Map<unknown> | undefined): string {
+  if (attachmentCell(cell) || col?.get("columnType") === "attachment") return "[Attachment]";
   const cellType = (cell.get("cellType") as string | undefined)
     ?? String(cell.get("type") ?? "").replace(/^tableCell/, "").toLowerCase();
 
@@ -230,8 +316,8 @@ function renderCell(ctx: Ctx, cell: Y.Map<unknown>, col: Y.Map<unknown> | undefi
   for (const childId of idList(cell.get("children"))) {
     const child = getBlock(ctx, childId);
     if (!child) continue;
-    ctx.visited.add(childId as string);
     if (child.get("type") === "tableText" || child.get("type") === undefined) {
+      ctx.visited.add(childId as string);
       parts.push(charsHtml(child));
     } else {
       const r = renderNode(ctx, childId as string);
@@ -244,9 +330,13 @@ function renderCell(ctx: Ctx, cell: Y.Map<unknown>, col: Y.Map<unknown> | undefi
     if (value !== undefined && value !== null) html = escapeHtml(textOf(value));
   }
   if (cellType === "currency" && /^[-+]?\d[\d,]*(\.\d+)?$/.test(html)) {
-    const fmt = col?.get("format") as { currency?: string; customSymbol?: string } | undefined;
-    const symbol = fmt?.customSymbol || CURRENCY_SYMBOLS[fmt?.currency ?? "USD"] || `${fmt?.currency} `;
-    html = html.startsWith("-") ? `-${escapeHtml(symbol)}${html.slice(1)}` : `${escapeHtml(symbol)}${html}`;
+    const fmt = col?.get("format") as { currency?: string; customSymbol?: string; symbolPosition?: string } | undefined;
+    const override = (cell.get("format") as { currency?: string } | undefined)?.currency;
+    const currency = override ?? fmt?.currency ?? "USD";
+    const custom = !override || override === "other" ? fmt?.customSymbol : undefined;
+    const symbol = escapeHtml(String(custom || CURRENCY_SYMBOLS.get(currency) || `${currency} `));
+    if (fmt?.symbolPosition === "after") html += symbol;
+    else html = html.startsWith("-") ? `-${symbol}${html.slice(1)}` : `${symbol}${html}`;
   }
   return html;
 }
@@ -275,7 +365,7 @@ function renderTable(ctx: Ctx, block: Y.Map<unknown>): string {
         return;
       }
       ctx.visited.add(cellId as string);
-      if (cell.get("hidden")) return; // covered by a neighbour's colspan
+      if (cell.get("hidden")) return; // covered by a neighbouring cell's span
       const span = attr("colspan", Number(cell.get("colspan")) > 1 ? Number(cell.get("colspan")) : "")
         + attr("rowspan", Number(cell.get("rowspan")) > 1 ? Number(cell.get("rowspan")) : "");
       cells.push(`<td${span}>${renderCell(ctx, cell, cols[ci])}</td>`);
@@ -470,7 +560,7 @@ function referencedIds(blocks: Y.Map<unknown>): Set<string> {
   const refs = new Set<string>();
   blocks.forEach((b) => {
     if (!(b instanceof Y.Map)) return;
-    for (const key of ["children", "columns", "rows"]) {
+    for (const key of ["children", "columns", "rows", "rowsOrder"]) {
       for (const id of idList(b.get(key))) if (typeof id === "string") refs.add(id);
     }
     const cap = b.get("caption");

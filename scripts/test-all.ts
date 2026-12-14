@@ -3,6 +3,7 @@
  *
  *   npm run test:all                 offline checks, then live suites
  *   npm run test:all -- --offline    offline checks only (same as CI)
+ *   npm run test:offline -- --archive-only    keep the dashboard's latest evidence unchanged
  *   npm run test:live                live suites only
  *
  * Offline: typecheck, lint, build, unit tests, tool schema audit.
@@ -25,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { sourceIdentity, type EvidenceRun } from "./lib/evidence.js";
 import { atomicWrite } from "../src/runtime-data.js";
 import { loadEnvironment } from "../src/config.js";
-import { beforeLive, offlineEnvironment } from "./lib/test-stage-policy.js";
+import { beforeLive, evidenceFiles, offlineEnvironment } from "./lib/test-stage-policy.js";
 import { publicErrorMessage } from "../src/error-redaction.js";
 import { OFFLINE, LIVE, FOCUSED, type Stage } from "./lib/test-stages.js";
 import { parseCounts, type StageCounts } from "./lib/stage-counts.js";
@@ -94,12 +95,12 @@ function runStage(stage: Stage, index: number, total: number): Promise<{ passed:
   });
 }
 
-const RESULTS_FILE = path.join(rootDir, ".cache", "test-results.json");
-
 let run: EvidenceRun;
+let files: ReturnType<typeof evidenceFiles>;
 function persistRun(): void {
-  atomicWrite(RESULTS_FILE, JSON.stringify(run, null, 2));
-  atomicWrite(path.join(rootDir, ".cache", "test-runs", `${run.runId}.json`), JSON.stringify(run, null, 2));
+  const json = JSON.stringify(run, null, 2);
+  atomicWrite(files.archive, json);
+  if (files.latest) atomicWrite(files.latest, json);
 }
 function recordResult(stage: Stage, result: { passed: boolean; secs: string }, counts: StageCounts): void {
   run.stages[stage.name] = {
@@ -111,11 +112,13 @@ function recordResult(stage: Stage, result: { passed: boolean; secs: string }, c
 
 async function main() {
   const args = process.argv.slice(2);
-  const unknown = args.filter((arg) => !["--offline", "--offline-only", "--live-only"].includes(arg) && !arg.startsWith("--stage="));
+  const unknown = args.filter((arg) => !["--offline", "--offline-only", "--live-only", "--archive-only"].includes(arg) && !arg.startsWith("--stage="));
   if (unknown.length) throw new Error(`Unknown test-runner option(s): ${unknown.join(", ")}. Use --offline for checks without account writes.`);
   const offlineOnly = args.includes("--offline") || args.includes("--offline-only");
   const liveOnly = args.includes("--live-only");
   if (offlineOnly && liveOnly) throw new Error("Choose either --offline or --live-only, not both.");
+  const archiveOnly = args.includes("--archive-only");
+  if (archiveOnly && !offlineOnly) throw new Error("--archive-only requires --offline. Run npm run test:offline -- --archive-only.");
   const requestedStages = args.filter((arg) => arg.startsWith("--stage=")).map((arg) => arg.slice(8));
   const available = [...(liveOnly ? [] : OFFLINE), ...(offlineOnly ? [] : [...LIVE, ...FOCUSED])];
   for (const name of requestedStages) {
@@ -126,6 +129,8 @@ async function main() {
   const stages = [...selected.filter(stage => stage.name !== "Leftover sweep"), ...selected.filter(stage => stage.name === "Leftover sweep")];
 
   run = { schemaVersion: 2, runId: randomUUID(), source: sourceIdentity(rootDir), selectedStages: stages.map(s => s.name), startedAt: new Date().toISOString(), complete: false, runtime: process.version, stages: {} };
+  files = evidenceFiles(rootDir, run.runId, archiveOnly, process.env);
+  if (archiveOnly) console.log(`Local validation report ${files.archive}`);
   persistRun();
   const firstLive = stages.findIndex(stage => !OFFLINE.includes(stage));
   const results: Array<{ name: string; passed: boolean; secs: string }> = [];

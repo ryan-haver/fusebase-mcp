@@ -30,6 +30,7 @@
 import * as Y from "yjs";
 import { EditorVersions } from "./editor-versions.js";
 import { publicErrorMessage } from "./error-redaction.js";
+import { readBoundedText } from "./response-body.js";
 import { checkCancelled, reportProgress, requestSignal, requestTimeout, waitForRequest } from "./request-context.js";
 import { keyedWriteLock } from "./write-lock.js";
 import { apiPath } from "./url-path.js";
@@ -37,7 +38,8 @@ import { WebSocket } from "ws";
 import { pageContentHash } from "./content-hash.js";
 import { htmlToMarkdown } from "./tools/helpers.js";
 import type { ContentBlock, InlineSegment } from "./content-schema.js";
-import { applyYjsUpdate, decodeYDocToHtml } from "./yjs-html-decoder.js";
+import { assertWritableTables, mergedCells } from "./content-validation.js";
+import { applyYjsUpdate, assertReplaceableTables, decodeYDocToHtml } from "./yjs-html-decoder.js";
 import { randomId, LOWER_ALPHANUMERIC, HEX } from "./ids.js";
 
 
@@ -195,6 +197,12 @@ function genBlockId(): string {
  * @internal Exported for offline round-trip tests.
  */
 export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
+  assertWritableTables(blocks);
+  encodeBlocks(doc, blocks);
+}
+
+/** Call only after validating the entire input, before starting a replacement. */
+function encodeBlocks(doc: Y.Doc, blocks: ContentBlock[]): void {
   const blocksMap = doc.getMap("blocks");
   const rootChildren = doc.getArray<string>("rootChildren");
 
@@ -231,44 +239,34 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
    * For blocks with children (toggle, collapsible), set props.childIds to the array of child block IDs.
    * For blocks without text (hLine), set props.noCharacters = true.
    */
-  function addBlock(type: string, props: Record<string, unknown> = {}): string {
+  function addBlock(type: string, props: { noCharacters: true } | {
+    characters: Y.Text; indent?: number; color?: string; align?: string; childIds?: string[]; collapsed?: boolean;
+  }): string {
     const id = genBlockId();
     const bm = new Y.Map();
     bm.set("id", id);
     bm.set("type", type);
 
     // hLine blocks have only id + type — no other fields
-    if (props.noCharacters) {
+    if ("noCharacters" in props) {
       blocksMap!.set(id, bm);
       place(id);
       return id;
     }
 
-    bm.set("indent", (props.indent as number) || 0);
-    bm.set("color", (props.color as string) || "transparent");
-    bm.set("align", (props.align as string) || "left");
-    if (props.language) bm.set("language", props.language);
+    bm.set("indent", props.indent || 0);
+    bm.set("color", props.color || "transparent");
+    bm.set("align", props.align || "left");
 
     // Toggle/collapsible blocks have children (array of child block IDs) and collapsed flag
     if (props.childIds) {
       const childArr = new Y.Array<string>();
-      childArr.push(props.childIds as string[]);
+      childArr.push(props.childIds);
       bm.set("children", childArr);
-      bm.set("collapsed", (props.collapsed as boolean) ?? false);
-    } else if (props.collapsed !== undefined) {
-      // List items need collapsed: false even without children
-      bm.set("collapsed", props.collapsed as boolean);
+      bm.set("collapsed", props.collapsed ?? false);
     }
 
-    // Checkbox list items have a checked property
-    if (props.checked !== undefined) {
-      bm.set("checked", props.checked as boolean);
-    }
-
-    // characters is Y.Text with Quill delta formatting
-    // Callers must include trailing "\n" in the text content
-    const chars = (props.characters as Y.Text) || (() => { const t = new Y.Text(); t.insert(0, "\n"); return t; })();
-    bm.set("characters", chars);
+    bm.set("characters", props.characters);
     blocksMap!.set(id, bm);
     place(id);
     return id;
@@ -296,7 +294,7 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
           const type = block.level === 1 ? "hLarge" : block.level === 2 ? "hMedium" : "hSmall";
           const chars = new Y.Text();
           insertInlineText(chars, 0, block.children);
-          addBlock(type, { characters: chars });
+          addBlock(type, { indent: block.indent, color: block.color, align: block.align, characters: chars });
           break;
         }
         case "paragraph": {
@@ -487,21 +485,14 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
           }
 
           const rowIds: string[] = [];
-          for (const row of block.rows) {
+          const covered = mergedCells(block);
+          for (const [ri, row] of block.rows.entries()) {
             const cellIds: (string | false)[] = [];
             for (let ci = 0; ci < row.cells.length; ci++) {
               const cell = row.cells[ci];
               // null/undefined cell: check if it's consumed by a merge span
               if (!cell) {
-                // Check if a previous cell in this row has colspan covering this position
-                let isMergeConsumed = false;
-                for (let pi = 0; pi < ci; pi++) {
-                  const prev = row.cells[pi];
-                  if (prev && 'colspan' in prev && prev.colspan && prev.colspan > 1) {
-                    if (pi + prev.colspan > ci) { isMergeConsumed = true; break; }
-                  }
-                }
-                if (isMergeConsumed) {
+                if (covered.get(ri)?.has(ci)) {
                   // Emit a hidden placeholder cell block
                   const hiddenId = genBlockId();
                   const hm = new Y.Map();
@@ -604,6 +595,7 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
               } else if (cell.cellType === "currency") {
                 cellMap.set("type", "tableCellCurrency");
                 cellMap.set("cellType", "currency");
+                if (cell.format?.currency) cellMap.set("format", { currency: cell.format.currency });
                 const textId = genBlockId();
                 const tm2 = new Y.Map();
                 tm2.set("id", textId);
@@ -737,10 +729,10 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
               }
 
               // Merge support: colspan/rowspan on the spanning cell
-              if (cell && 'colspan' in cell && cell.colspan && cell.colspan > 1) {
+              if (cell.colspan && cell.colspan > 1) {
                 cellMap.set("colspan", cell.colspan);
               }
-              if (cell && 'rowspan' in cell && cell.rowspan && cell.rowspan > 1) {
+              if (cell.rowspan && cell.rowspan > 1) {
                 cellMap.set("rowspan", cell.rowspan);
               }
 
@@ -1070,18 +1062,36 @@ export function addBlocksToDoc(doc: Y.Doc, blocks: ContentBlock[]): void {
 // ─── JWT ───
 
 async function getAuthToken(host: string, workspaceId: string, pageId: string, cookie: string, timeoutMs = 15000): Promise<string> {
-  const res = await fetch(
-    `https://${host}` + apiPath`/v4/api/workspaces/${workspaceId}/texts/${pageId}/tokens`,
-    {
+  const url = `https://${host}` + apiPath`/v4/api/workspaces/${workspaceId}/texts/${pageId}/tokens`;
+  const signal = requestTimeout(timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, {
       method: "POST",
       headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({ tokens: [] }),
-      signal: requestTimeout(timeoutMs), // CON-4: the token fetch was outside the write timeout
-    },
-  );
-  if (!res.ok) throw new Error(`Token request failed: ${res.status}`);
-  const data = (await res.json()) as { token: string };
-  if (typeof data?.token !== "string" || !data.token.trim()) throw new Error("Editor did not issue a token.");
+      redirect: "error",
+      signal,
+    });
+  } catch {
+    checkCancelled();
+    throw new Error(signal.aborted ? "Editor token request timed out." : "Could not reach the editor token service.");
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`Token request failed: ${res.status}`);
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(await readBoundedText(res, 64 * 1024));
+  } catch {
+    // JSON parse errors can include fragments of a token or the rejected response.
+    checkCancelled();
+    throw new Error(signal.aborted ? "Editor token request timed out." : "Invalid editor token response.");
+  }
+  if (!data || typeof data !== "object" || !("token" in data) || typeof data.token !== "string" || !data.token.trim()) {
+    throw new Error("Editor did not issue a token.");
+  }
   return data.token;
 }
 
@@ -1105,6 +1115,7 @@ export async function writeContentViaWebSocket(
   blocks: ContentBlock[],
   options: EditorWriteOptions = {},
 ): Promise<WriteResult> {
+  assertWritableTables(blocks);
   // One write per page at a time in this process, so concurrent replaces can't interleave (CON-5).
   const key = pageKey(host, workspaceId, pageId);
   return withPageLock(key, async () => {
@@ -1322,7 +1333,8 @@ async function sendContentUpdate(
   try {
     jwt = await getAuthToken(host, workspaceId, pageId, cookie, timeout);
   } catch (e) {
-    return { success: false, error: `JWT auth failed: ${(e as Error).message}` };
+    checkCancelled();
+    return { success: false, error: `JWT auth failed: ${publicErrorMessage(e)}` };
   }
 
   const ydoc = new Y.Doc();
@@ -1375,6 +1387,7 @@ async function sendContentUpdate(
       const diff = composeUpdate(ydoc, known, () => {
         assertContentUnchanged(ydoc, options);
         if (replace) {
+          assertReplaceableTables(ydoc);
           // Clear existing content from both structures
           const rch = ydoc.getArray<string>("rootChildren");
           const blk = ydoc.getMap("blocks");
@@ -1390,7 +1403,7 @@ async function sendContentUpdate(
         if (!root.has("children")) {
           root.set("children", new Y.Array<string>());
         }
-        addBlocksToDoc(ydoc, blocks);
+        encodeBlocks(ydoc, blocks);
       });
       if (replace) rootIds = ydoc.getArray<string>("rootChildren").toArray();
 
@@ -1455,7 +1468,8 @@ async function readEditorSnapshot(
   try {
     jwt = await getAuthToken(host, workspaceId, pageId, cookie, timeout);
   } catch (e) {
-    return { success: false, error: `JWT auth failed: ${(e as Error).message}` };
+    checkCancelled();
+    return { success: false, error: `JWT auth failed: ${publicErrorMessage(e)}` };
   }
 
   const ydoc = new Y.Doc();

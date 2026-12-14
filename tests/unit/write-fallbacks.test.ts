@@ -53,6 +53,15 @@ afterEach(() => {
 });
 
 describe("createPage fallback (COR-1)", () => {
+  it("respects a permission denial on both page and folder creation", async () => {
+    const calls = stubFetch(status(403));
+    const { c, bridge } = client();
+    await expect(c.createPage("ws", "Page")).rejects.toThrow(/403/);
+    await expect(c.createFolder("ws", "Folder")).rejects.toThrow(/403/);
+    expect(bridge.toolCall).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(2);
+  });
+
   it("does not create the page again through Gate after a timeout", async () => {
     stubFetch(timeout);
     const { c, bridge } = client();
@@ -100,6 +109,15 @@ describe("createFolder fallback (COR-1)", () => {
 });
 
 describe("appendPageContent fallback (COR-1)", () => {
+  it.each([403, 429])("keeps an editor HTTP %i response visible without a second request", async status => {
+    const { c, bridge } = client();
+    for (const error of [`JWT auth failed: Token request failed: ${status}`, `WebSocket upgrade failed: HTTP ${status}`]) {
+      vi.mocked(appendContentViaWebSocket).mockResolvedValueOnce({ success: false, error });
+      await expect(c.appendPageContent("ws", "p", { markdown: "hello" })).resolves.toEqual({ success: false, error });
+    }
+    expect(bridge.toolCall).not.toHaveBeenCalled();
+  });
+
   it("does not append again through Gate when the WebSocket write timed out", async () => {
     vi.mocked(appendContentViaWebSocket).mockResolvedValue({ success: false, error: "Timeout" });
     const { c, bridge } = client();

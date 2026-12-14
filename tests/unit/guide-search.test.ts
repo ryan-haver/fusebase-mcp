@@ -35,6 +35,14 @@ describe("offline guide corpus", () => {
     expect(listGuideSections()).toEqual([]);
   });
 
+  it("ignores empty, malformed and unrelated files while matching by section", () => {
+    for (const filename of ["_invalid.md", "example.html", "empty.md", "intro.md"]) {
+      writeFileSync(join(dir, "basics", filename), filename === "empty.md" ? "" : "# Welcome");
+    }
+    expect(searchGuides(" -- __ ")).toEqual([]);
+    expect(searchGuides("basics").map(entry => entry.slug)).toEqual(["intro"]);
+  });
+
   it("ignores linked sections and paths outside the corpus", () => {
     const sibling = join(root, "other");
     mkdirSync(sibling);
@@ -120,6 +128,21 @@ describe("offline guide corpus", () => {
   it("centers excerpts on the match after long Markdown separators", () => {
     writeFileSync(join(dir, "basics", "table.md"), "# Data\n|" + "-".repeat(300) + "|\nA billing-cycle example");
     expect(searchGuides("billing cycle")[0].snippet).toContain("billing-cycle");
+  });
+
+  it("maps the first normalized match and expanded lowercase letters to the original excerpt", () => {
+    writeFileSync(join(dir, "basics", "example.md"), "_".repeat(300) + "billing " + "İ".repeat(160) + "marker");
+    expect(searchGuides("billing")[0].snippet).toContain("billing");
+    expect(searchGuides("marker")[0].snippet).toContain("marker");
+    expect(searchGuides("basics/example.md")[0].snippet).toMatch(/^_{220}…$/);
+  });
+
+  it("counts cached articles and returns sections alphabetically", () => {
+    mkdirSync(join(dir, "advanced"));
+    writeFileSync(join(dir, "advanced", "links.md"), "# Links");
+    writeFileSync(join(dir, "basics", "start.md"), "# Start");
+    writeFileSync(join(dir, "basics", "pages.md"), "# Pages");
+    expect(listGuideSections()).toEqual([{ name: "advanced", count: 1 }, { name: "basics", count: 2 }]);
   });
 
   it("keeps Unicode characters intact at excerpt boundaries", () => {

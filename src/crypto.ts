@@ -69,6 +69,16 @@ function restrictToOwner(file: string): void {
   }
 }
 
+function readKeyFile(file: string): Buffer {
+  const encoded = fs.readFileSync(file, "utf-8").trim();
+  const key = Buffer.from(encoded, "base64");
+  // Node's decoder silently skips invalid characters. Accept standard base64 with or without padding.
+  if (key.length !== KEY_LENGTH || key.toString("base64") !== encoded.padEnd(Math.ceil(KEY_LENGTH / 3) * 4, "=")) {
+    throw new Error(`Invalid key file ${file}: expected ${KEY_LENGTH} bytes in base64`);
+  }
+  return key;
+}
+
 /** The current (v2) encryption key. */
 export function getEncryptionKey(): Buffer {
   if (cachedKey) return cachedKey;
@@ -78,10 +88,8 @@ export function getEncryptionKey(): Buffer {
   }
   const file = keyFile();
   if (fs.existsSync(file)) {
-    const key = Buffer.from(fs.readFileSync(file, "utf-8").trim(), "base64");
-    if (key.length !== KEY_LENGTH) throw new Error(`Invalid key file ${file}: expected ${KEY_LENGTH} bytes`);
-    cachedKey = key;
-    return key;
+    cachedKey = readKeyFile(file);
+    return cachedKey;
   }
   // A new key can't read files written with the old one: refuse rather than orphan them
   // (e.g. the key now lives in 1Password but FUSEBASE_SECRET_KEY didn't resolve).
@@ -98,11 +106,13 @@ export function getEncryptionKey(): Buffer {
   // "wx" fails if another process created the file first; then use theirs.
   try {
     fs.writeFileSync(file, key.toString("base64"), { mode: 0o600, flag: "wx" });
-    restrictToOwner(file);
-    cachedKey = key;
-  } catch {
-    cachedKey = Buffer.from(fs.readFileSync(file, "utf-8").trim(), "base64");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    cachedKey = readKeyFile(file);
+    return cachedKey;
   }
+  restrictToOwner(file);
+  cachedKey = key;
   return cachedKey;
 }
 
@@ -121,8 +131,8 @@ function encryptedV2Files(): string[] {
       } finally {
         fs.closeSync(fd);
       }
-    } catch {
-      return false;
+    } catch (err) {
+      throw new Error(`Unable to check ${f} for existing encrypted data. Restore read access before creating a key.`, { cause: err });
     }
   });
 }
@@ -132,16 +142,21 @@ export function resetKeyCache(): void {
   cachedKey = undefined;
 }
 
-/** Legacy v1 keys, one per drive-letter spelling of the project path (computed once). */
-function legacyKeys(): Buffer[] {
-  if (cachedLegacyKeys) return cachedLegacyKeys;
-  const projectPath = path.resolve(__dirname, "..");
+/** Preserve the original spelling first for older installations on case-sensitive volumes. */
+export function legacyProjectPaths(projectPath: string): string[] {
   const variants = new Set([projectPath]);
   if (/^[a-z]:/i.test(projectPath)) {
     variants.add(projectPath[0].toUpperCase() + projectPath.slice(1));
     variants.add(projectPath[0].toLowerCase() + projectPath.slice(1));
   }
-  cachedLegacyKeys = [...variants].map((p) =>
+  return [...variants];
+}
+
+/** Legacy v1 keys, one per drive-letter spelling of the project path (computed once). */
+function legacyKeys(): Buffer[] {
+  if (cachedLegacyKeys) return cachedLegacyKeys;
+  const projectPath = path.resolve(__dirname, "..");
+  cachedLegacyKeys = legacyProjectPaths(projectPath).map((p) =>
     crypto.pbkdf2Sync([os.hostname(), os.userInfo().username, p].join("|"), SALT, ITERATIONS, KEY_LENGTH, "sha256"),
   );
   return cachedLegacyKeys;
@@ -363,13 +378,14 @@ export function listConfiguredProfiles(): ProfileSummary[] {
  * Check whether the stored encrypted cookie is likely still fresh.
  * Returns true if the file exists and no cookies have expired.
  */
-export function isEncryptedCookieFresh(profile?: string): boolean {
-  const data = loadEncryptedCookie(profile);
-  if (!data?.meta?.cookies) return false;
+export function isEncryptedCookieFresh(profile?: string, data = loadEncryptedCookie(profile)): boolean {
+  // Refresh callers pass the exact snapshot they intend to adopt. Another process
+  // may replace the file between checking its expiry and reading its value.
+  if (!Array.isArray(data?.meta?.cookies) || !data.meta.cookies.length) return false;
 
   const now = Date.now() / 1000;
   const hasExpired = data.meta.cookies.some(
-    (c) => c.expires > 0 && c.expires < now,
+    (c) => !Number.isFinite(c?.expires) || (c.expires > 0 && c.expires <= now),
   );
   return !hasExpired;
 }

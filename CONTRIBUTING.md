@@ -29,7 +29,7 @@ Record findings and fixes in [docs/PLAN-review-remediation.md](docs/PLAN-review-
 
 ## Container releases
 
-After the CI checks pass on a push to `master`, the publish job tags the image with the commit SHA. Stable package versions also advance `latest`. Prerelease versions such as `3.0.0-beta.2` advance `preview` and leave the stable channel unchanged. Run `node scripts/image-channel.mjs` to preview the selected channel locally. Pin an image digest for repeatable rollouts.
+After the CI checks pass on a push to `master`, the publish job tags the image with the commit SHA. Stable package versions also advance `latest`. Prerelease versions such as `3.0.0-rc.1` advance `preview` and leave the stable channel unchanged. Run `node scripts/image-channel.mjs` to preview the selected channel locally. Pin an image digest for repeatable rollouts.
 
 ## Style
 

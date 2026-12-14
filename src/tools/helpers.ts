@@ -97,26 +97,38 @@ function childElements(node: Element): Element[] {
   return Array.from(node.children);
 }
 
-/** The first <tr> of a table, looking through thead/tbody/tfoot. */
-function firstTableRow(table: Element): Element | undefined {
-  for (const child of childElements(table)) {
-    if (child.nodeName === "TR") return child;
-    if (/^T(HEAD|BODY|FOOT)$/.test(child.nodeName)) {
-      const tr = childElements(child).find((c) => c.nodeName === "TR");
-      if (tr) return tr;
+function cellSpan(cell: Element, name: "colspan" | "rowspan"): number {
+  return Math.min(1000, Math.max(1, Math.trunc(Number(cell.getAttribute(name))) || 1));
+}
+
+/** GFM has no merged cells. Preserve column positions with empty slots, including fully covered rows. */
+function tableMarkdown(table: Element, values: WeakMap<Element, string>): string {
+  const lines: string[] = [];
+  const rows = childElements(table).flatMap(child =>
+    /^T(HEAD|BODY|FOOT)$/.test(child.nodeName) ? childElements(child) : [child]
+  ).filter(row => row.nodeName === "TR");
+  const until = new Map<number, number>();
+  for (const [index, row] of rows.entries()) {
+    const cells: string[] = [];
+    const skipSpans = () => {
+      while ((until.get(cells.length) ?? 0) > index) cells.push("");
+    };
+    for (const cell of childElements(row)) {
+      if (!/^(TD|TH)$/.test(cell.nodeName)) continue;
+      skipSpans();
+      const width = cellSpan(cell, "colspan");
+      const height = cellSpan(cell, "rowspan");
+      for (let i = 0; i < width; i++) {
+        if (height > 1) until.set(cells.length, index + height);
+        cells.push(i ? "" : values.get(cell) ?? "");
+      }
     }
+    skipSpans();
+    if (!cells.length) continue;
+    lines.push("| " + cells.join(" | ") + " |");
+    if (lines.length === 1) lines.push("|" + " --- |".repeat(cells.length));
   }
-  return undefined;
-}
-
-function tableOf(row: Element): Element | null {
-  const parent = row.parentElement;
-  if (!parent) return null;
-  return parent.nodeName === "TABLE" ? parent : parent.parentElement;
-}
-
-function cellSpan(cell: Element): number {
-  return Math.min(1000, Math.max(1, Math.trunc(Number(cell.getAttribute("colspan"))) || 1));
+  return lines.join("\n");
 }
 
 /** One-line inline markdown of an element's children (captions, summaries, headings). */
@@ -183,40 +195,24 @@ function createTurndown(): TurndownService {
 
 /** GFM tables for both page and guide readers. Use the first row if no explicit header exists. */
 export function addTableRules(service: TurndownService) {
+  const values = new WeakMap<Element, string>();
   service.addRule("tableCell", {
     filter: ["th", "td"],
     replacement(content, node) {
       const text = content.trim().replace(/\s*\n+\s*/g, " ").replace(/\|/g, "\\|");
-      return ` ${text} |` + "  |".repeat(cellSpan(node) - 1);
-    },
-  });
-  service.addRule("tableRow", {
-    filter: "tr",
-    replacement(content, node) {
-      let row = `\n|${content}`;
-      const table = tableOf(node);
-      if (table && firstTableRow(table) === node) {
-        const count = childElements(node)
-          .filter((c) => c.nodeName === "TD" || c.nodeName === "TH")
-          .reduce((n, c) => n + cellSpan(c), 0);
-        row += `\n|${" --- |".repeat(Math.max(1, count))}`;
-      }
-      return row;
+      values.set(node, text);
+      return text;
     },
   });
   service.addRule("tableSection", {
-    filter: ["thead", "tbody", "tfoot"],
-    replacement: (content) => content,
-  });
-  service.addRule("tableCaption", {
-    filter: ["caption"],
+    filter: ["thead", "tbody", "tfoot", "tr", "caption"],
     replacement: () => "",
   });
   service.addRule("table", {
     filter: "table",
-    replacement(content, node) {
+    replacement(_content, node) {
       const caption = inlineMarkdown(service, childElements(node).find((c) => c.nodeName === "CAPTION"));
-      return `\n\n${content.replace(/^\n+/, "")}${caption ? `\n\n*${caption}*` : ""}\n\n`;
+      return `\n\n${tableMarkdown(node, values)}${caption ? `\n\n*${caption}*` : ""}\n\n`;
     },
   });
 }
@@ -256,7 +252,8 @@ function addBlockRules(service: TurndownService) {
 
   // Images with captions → ![caption](src) (markdown-parser.ts uses the alt text as caption).
   service.addRule("imageFigure", {
-    filter: (node) => node.nodeName === "FIGURE" && node.querySelector("img") !== null,
+    // The server-side DOM can return undefined for a missing image.
+    filter: (node) => node.nodeName === "FIGURE" && Boolean(node.querySelector("img")),
     replacement(_content, node) {
       const img = node.querySelector("img")!;
       const caption = inlineMarkdown(service, node.querySelector("figcaption"));

@@ -34,13 +34,16 @@ export function resolveDownloadPath(filename: string, outputPath?: string): stri
 
 export function decodeUpload(content: string, filename: string): Buffer {
   if (!validFilename(filename)) throw new Error("Provide a file name with no folder path or reserved characters.");
-  if (content.length > Math.ceil(UPLOAD_BYTES / 3) * 4) throw new Error("Upload exceeds the 32 MiB limit.");
+  // Check the number of data characters before allocating the decoded buffer.
+  // Each symbol contributes six bits. At the limit, padding changes the decoded size.
+  const padding = content.endsWith("==") ? 2 : content.endsWith("=") ? 1 : 0;
+  if (content.length - padding > Math.ceil(UPLOAD_BYTES * 8 / 6)) throw new Error("Upload exceeds the 32 MiB limit.");
   // Buffer.from silently skips invalid characters. Check the canonical bytes before contacting FuseBase.
   const bytes = Buffer.from(content, "base64");
-  if (!content || bytes.toString("base64") !== content.padEnd(Math.ceil(content.length / 4) * 4, "=")) {
+  const canonical = bytes.toString("base64");
+  if (!content || (padding ? canonical !== content : canonical.replace(/=+$/, "") !== content)) {
     throw new Error("Provide valid base64 content without a data URL prefix, whitespace or extra padding.");
   }
-  if (bytes.length > UPLOAD_BYTES) throw new Error("Upload exceeds the 32 MiB limit.");
   return bytes;
 }
 

@@ -35,6 +35,14 @@ it("keeps the sandbox closed after failed checks or a checkout change", () => {
   expect(beforeLive([], source, { ...source, commit: "moved" })).toMatch(/changed/);
 });
 
+it("keeps authenticated shell settings out of direct Vitest runs", () => {
+  expect(process.env.FUSEBASE_NO_DOTENV).toBe("1");
+  for (const key of ["FUSEBASE_HOST", "FUSEBASE_COOKIE", "FUSEBASE_GATE_TOKEN", "MCP_AUTH_TOKEN",
+    "FUSEBASE_TEST_NATIVE_MARKDOWN", "OP_SERVICE_ACCOUNT_TOKEN", "LIVE_TOKEN_COVERAGE"]) {
+    expect(process.env[key], key).toBeUndefined();
+  }
+});
+
 it("isolates offline tools from real profile directories, test-run controls and account settings", () => {
   const env = offlineEnvironment({
     FUSEBASE_GATE_TOKEN: "fake", FUSEBASE_OP_ENVIRONMENT_ID: "fake", MCP_AUTH_TOKEN: "fake", PATH: "bin",

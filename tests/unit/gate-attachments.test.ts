@@ -51,6 +51,40 @@ afterEach(async () => {
 });
 
 describe("Gate page attachments", () => {
+  it("does not attach or retry after an uncertain multipart completion", async () => {
+    gate.mockResolvedValueOnce({ note: { globalId: "p", md: "" } })
+      .mockResolvedValueOnce(plan).mockRejectedValueOnce(Error("temporary transfer detail"));
+    const result = await read({ upload });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toMatch(/completion unconfirmed/);
+    expect(JSON.stringify(result)).not.toMatch(/temporary transfer detail|private/);
+    expect(transfer).toHaveBeenCalledTimes(2);
+    expect(gate.mock.calls.map(([op]) => op)).toEqual(["getWorkspaceNote", "startMultipartFileUpload", "completeMultipartFileUpload"]);
+  });
+
+  it("requires a matching stored file and page revision even on a nominal success", async () => {
+    gate.mockResolvedValueOnce(attached);
+    const file = await read({storedFileUUID:"different"});
+    expect(file.isError).toBe(true);
+    expect(file.structuredContent).toMatchObject({success:false,storedFileUUID:"different"});
+    gate.mockResolvedValueOnce({...source,note:{...source.note,globalId:"wrong-page"}});
+    const page = await read({storedFileUUID:"stored",contentVersion:"markdown_v3"});
+    expect(page.isError).toBe(true);
+    expect(JSON.stringify(page)).toContain("expected note revision");
+    expect(transfer).not.toHaveBeenCalled();
+  });
+
+  it("preserves transfer status when cancelling an error body fails and stops on an invalid plan", async () => {
+    const targetNote = { note: { globalId: "p", md: "" } };
+    gate.mockResolvedValueOnce(targetNote).mockResolvedValueOnce({}).mockResolvedValueOnce(targetNote).mockResolvedValueOnce(plan);
+    expect(JSON.stringify(await read({upload}))).toContain("Invalid Gate file upload plan");
+    const cancel = vi.fn().mockRejectedValue(Error("already closed"));
+    transfer.mockResolvedValueOnce({ok:false, status:503, body:{cancel}} as unknown as Response);
+    expect(JSON.stringify(await read({upload}))).toContain("HTTP 503");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(transfer).toHaveBeenCalledOnce();
+    expect(gate.mock.calls.map(([op]) => op)).not.toContain("completeMultipartFileUpload");
+  });
   it("attaches an existing file in a single request and never uploads it again", async () => {
     const res = await read({ storedFileUUID: "stored" });
     expect(res.structuredContent).toMatchObject({ ...target, success: true, attachmentId: "attachment", storedFileUUID: "stored" });

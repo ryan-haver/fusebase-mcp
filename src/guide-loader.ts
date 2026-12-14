@@ -168,10 +168,20 @@ function lookupPath(query: string): string | undefined {
 
 /** Normalization collapses runs of separators, including Markdown table dividers. */
 function sourceOffset(body: string, offset: number) {
-  if (!offset) return 0;
   for (const word of body.matchAll(/[^ _-]+/g)) {
+    if (offset < 0) break; // A path or title hit without a matching word in the body.
     const length = word[0].toLowerCase().length;
-    if (offset < length) return word.index + offset;
+    if (offset < length) {
+      if (length === word[0].length) return word.index + offset;
+      // Some letters expand into multiple code points when lowercased.
+      let at = word.index;
+      for (const character of word[0]) {
+        offset -= character.toLowerCase().length;
+        if (offset < 0) break;
+        at += character.length;
+      }
+      return at;
+    }
     offset -= length + 1;
   }
   return 0;
@@ -200,7 +210,7 @@ export function searchGuidePage(query: string, limit = 10, offset = 0) {
   const hits = all.flatMap(({ entry, body, normalizedBody: text }) => {
     if (byPath) {
       if (entry.relativePath.toLowerCase() !== target) return [];
-      return [{ rank: Number(entry.relativePath === pathQuery), score: 0, entry, body, first: 0 }];
+      return [{ rank: Number(entry.relativePath === pathQuery), score: 0, entry, body, first: -1 }];
     }
     if (!terms.length) return [];
     const title = normalize(entry.title), slug = normalize(entry.slug), section = normalize(entry.section);
@@ -214,7 +224,7 @@ export function searchGuidePage(query: string, limit = 10, offset = 0) {
       else return [];
     }
     const index = text.indexOf(phrase);
-    const first = index >= 0 ? index : terms.map(term => text.indexOf(term)).find(i => i >= 0) ?? 0;
+    const first = index >= 0 ? index : terms.map(term => text.indexOf(term)).find(i => i >= 0) ?? -1;
     return [{ rank, score, entry, body, first }];
   });
   hits.sort((a, b) => b.rank - a.rank || b.score - a.score || a.entry.relativePath.localeCompare(b.entry.relativePath));

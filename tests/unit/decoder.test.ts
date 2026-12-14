@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { addBlocksToDoc } from "../../src/yjs-ws-writer.js";
 import { applyYjsUpdate, decodeYDocToHtml, decodeYjsToHtml, YjsDecodeError } from "../../src/yjs-html-decoder.js";
@@ -31,6 +31,92 @@ function addRaw(doc: Y.Doc, fields: Record<string, unknown>, text?: string): str
 }
 
 describe("decodeYDocToHtml: block output", () => {
+  it("skips empty text inserts without dropping the next run", () => {
+    const doc = new Y.Doc();
+    const characters = new Y.Text();
+    addRaw(doc, { type: "paragraph", characters });
+    vi.spyOn(characters, "toDelta").mockReturnValue([{ insert: "" }, { insert: "Keep\n" }]);
+    expect(decodeYDocToHtml(doc)).toBe("<p>Keep</p>");
+    doc.destroy();
+  });
+  it("keeps nested content once when recovering unordered tables with plain array references", () => {
+    const doc = new Y.Doc();
+    const options = new Y.Map<unknown>();
+    options.set("one", { name: "Choice & details" });
+    const a = addRaw(doc, {type:"column",text:new Y.Text("A")});
+    const b = addRaw(doc, {type:"column",text:"B",dbSelect:options});
+    const c = addRaw(doc, {type:"column"});
+    const prose = addRaw(doc, {type:"paragraph"}, "Nested");
+    const bullet = addRaw(doc, {type:"listItemBullet"}, "Item");
+    const rich = addRaw(doc, {type:"tableCellText",children:["unknown",prose,bullet,bullet]});
+    const select = addRaw(doc, {type:"tableCellSelect",selected:["one",false,"other"]});
+    const plain = addRaw(doc, {type:"tableCellNumber",value:42});
+    const row = addRaw(doc, {type:"row",children:[rich,select,plain]});
+    const caption = addRaw(doc, {type:"caption"}, "Example");
+    addRaw(doc, {type:"table",columns:[a,b,c],rowsOrder:["unknown",row],caption});
+    doc.getMap("blocks").set("partial",false);
+    const root = doc.getArray("rootChildren");
+    root.delete(0, root.length);
+    const out = decodeYDocToHtml(doc);
+    expect(out).toContain("<caption>Example</caption>");
+    expect(out).toContain("<th>A</th><th>B</th><th></th>");
+    expect(out).toContain("<p>Nested</p>");
+    expect(out.match(/<li>Item<\/li>/g)).toHaveLength(1);
+    expect(out).toContain("<td>Choice &amp; details, other</td><td>42</td>");
+    expect(out.match(/Nested|Item|Example/g)).toHaveLength(3);
+  });
+
+  it("retains placeholder positions for older cells and invalid dates", () => {
+    const doc = new Y.Doc();
+    const cells = [
+      {type:"tableCellDate",timestamp:""},{type:"tableCellDate",timestamp:1e18},
+      {type:"tableCellRating",rating:"invalid"},{type:"tableCellProgress"},
+      {type:"tableCellText",value:new Y.Text("A < B")},{type:"tableCellCurrency",value:4,format:{currency:"ABC"}},
+    ].map(fields=>addRaw(doc,fields));
+    const row = addRaw(doc,{type:"row",children:cells});
+    const table = addRaw(doc,{type:"table",rows:[row]});
+    const root = doc.getArray("rootChildren");
+    root.delete(0,root.length);
+    const order = new Y.Array<unknown>();
+    order.push([table,0,table]);
+    doc.getMap("root").set("children",order);
+    expect(decodeYDocToHtml(doc)).toContain("<tr><td></td><td></td><td></td><td></td><td>A &lt; B</td><td>ABC 4</td></tr>");
+  });
+
+  it("renders partial media, unsupported embeds and unknown blocks without losing their text", () => {
+    const doc = new Y.Doc();
+    addRaw(doc,{type:"image"});
+    addRaw(doc,{type:"remote-frame"});
+    addRaw(doc,{type:"caption"},"Read me");
+    addRaw(doc,{type:"caption"});
+    addRaw(doc,{type:"foreign-component",componentType:"Info & help"});
+    addRaw(doc,{type:"foreign-component"});
+    addRaw(doc,{type:"foreign-dashboard"});
+    addRaw(doc,{type:"bookmark"});
+    addRaw(doc,{type:"button-single"});
+    addRaw(doc,{type:"code"});
+    addRaw(doc,{type:"list",children:[0,false]});
+    addRaw(doc,{type:"new-widget"},"Preserve");
+    addRaw(doc,{type:"empty-widget"});
+    const chars = new Y.Text();
+    [{},{progress:" "},{progress:"done"},{mention:{}},{date:{}},{"dropdown-list":{}},{"dropdown-list":{labels:[],selected:2}},{"new<embed>":{}}]
+      .forEach((value,index)=>chars.insertEmbed(index,value));
+    addRaw(doc,{characters:chars});
+    const out = decodeYDocToHtml(doc);
+    for(const part of ["image: no src","remote-frame: no src","<figcaption>Read me","Info &amp; help","[Embedded: component]",
+      "[Database: dashboard]","Bookmark","Button","Preserve","unknown block: empty-widget","[progress]","done","[dropdown-list]","[new&lt;embed&gt;]"]){
+      expect(out).toContain(part);
+    }
+  });
+
+  it("identifies the failing child on an unreadable nested block", () => {
+    const doc = new Y.Doc();
+    const child = addRaw(doc, {type:"paragraph",indent:{toString:null}});
+    addRaw(doc, {type:"toggle", children:[child]}, "Section");
+    doc.getArray("rootChildren").delete(0,1);
+    expect(()=>decodeYDocToHtml(doc)).toThrow("Failed to decode block " + child + " (paragraph)");
+  });
+
   it("decodes tables with a header row and every writer cell type (CON-2)", () => {
     const out = html([
       {
@@ -175,6 +261,9 @@ describe("decodeYDocToHtml: block output", () => {
 });
 
 describe("decoder errors surface instead of returning empty HTML (CON-8)", () => {
+  it("recognizes a genuinely empty update", () => {
+    expect(decodeYjsToHtml(new Uint8Array())).toBe("");
+  });
   it("throws when the root lists blocks that do not exist", () => {
     const doc = new Y.Doc();
     doc.getArray<string>("rootChildren").push(["missing1", "missing2"]);

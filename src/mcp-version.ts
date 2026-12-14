@@ -3,11 +3,17 @@ import { findPackageJSON } from "node:module";
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION, PROTOCOL_VERSION_META_KEY, type McpServer, type ServerContext } from "@modelcontextprotocol/server";
 
 function installedVersion(name: string): string {
-  const path = findPackageJSON(name, import.meta.url);
-  if (!path) return "unknown";
-  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-  return value && typeof value === "object" && "version" in value && typeof value.version === "string"
-    ? value.version : "unknown";
+  // A bundled client may have the SDK code without its package metadata.
+  // Diagnostics must still work when a manifest is unavailable.
+  try {
+    const path = findPackageJSON(name, import.meta.url);
+    if (!path) return "unknown";
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return value && typeof value === "object" && "version" in value && typeof value.version === "string"
+      ? value.version : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 // Read the resolved packages. A semver range from our manifest cannot identify the installed SDK.

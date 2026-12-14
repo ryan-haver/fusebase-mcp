@@ -8,6 +8,7 @@ import { dataParams, planViewUpdate, type ViewUpdates, type DataOptions } from "
 import { csvMapping, type CsvMapping, type CsvDelimiter } from "./csv-import.js";
 import { keyedWriteLock } from "./write-lock.js";
 import { z } from "zod";
+import { assertTenantHost, sameTenantHost } from "./config.js";
 import { collectTaskPages } from "./task-pagination.js";
 import type { GateContent } from "./gate-content.js";
 import type { Gateway } from "./gateway-rpc.js";
@@ -331,9 +332,11 @@ export class FusebaseClient {
       return h;
     };
 
+    let sentCookie = this.cookie;
     const doFetch = () => dispatchWebRequest(this.host, () => {
       const { timeoutMs: _timeoutMs, responseType: _responseType, ...init } = options;
       reportProgress("Contacting the FuseBase web API");
+      sentCookie = this.cookie;
       return fetch(url, {
         ...init,
         headers: buildHeaders(),
@@ -356,10 +359,9 @@ export class FusebaseClient {
       if (renewed.projectId !== automation?.projectId) throw new Error("The active automation project changed. Verify the project before retrying.");
       automation = renewed;
       res = await doFetch();
-    } else if (!isAutomation && (res.status === 401 || res.status === 403 || isLoginRedirect(res)) && this.autoRefresh && this.cookie) {
+    } else if (!isAutomation && (res.status === 401 || isLoginRedirect(res)) && this.autoRefresh && this.cookie) {
       console.error(`[client] Got ${res.status}${isLoginRedirect(res) ? " (login redirect)" : ""} — attempting cookie refresh...`);
-      if (await this.refreshAuthShared()) {
-        this.automationAuth = undefined;
+      if (await this.refreshAuthShared(sentCookie)) {
         await res.body?.cancel().catch(() => {});
         res = await doFetch();
       }
@@ -401,24 +403,28 @@ export class FusebaseClient {
    * Refresh the session cookie once per host+profile, even when many requests hit 401 at
    * the same time (COR-5). Clients that didn't run the refresh reload the saved cookie.
    */
-  private async refreshAuthShared(): Promise<boolean> {
-    const key = `${this.host}|${this.profile ?? "default"}`;
+  private async refreshAuthShared(rejected = this.cookie): Promise<boolean> {
+    if (this.cookie !== rejected) return true;
+    const key = JSON.stringify([this.host.toLowerCase().replace(/\.$/, ""), this.orgId, this.profile ?? "default"]);
     let pending = refreshesInFlight.get(key);
     const ownsRefresh = !pending;
     if (!pending) {
       checkCancelled();
-      pending = sharedOperation(() => this.refreshAuth()).finally(() => refreshesInFlight.delete(key));
+      // A different client may already have replaced the rejected cookie.
+      pending = sharedOperation(() => this.refreshAuth(false, rejected)).finally(() => refreshesInFlight.delete(key));
       refreshesInFlight.set(key, pending);
     }
     const ok = await pending;
-    if (ok && !ownsRefresh) {
-      try {
-        const { loadEncryptedCookie } = await import("./crypto.js");
-        const stored = loadEncryptedCookie(this.profile);
-        if (stored?.cookie) this.updateCookie(stored.cookie);
-      } catch { /* crypto unavailable: keep the current cookie */ }
-    }
-    return ok;
+    return ok && (ownsRefresh || this.cookie !== rejected || await this.reloadCookie(rejected));
+  }
+
+  private async reloadCookie(rejected?: string): Promise<boolean> {
+    const { loadEncryptedCookie, isEncryptedCookieFresh } = await import("./crypto.js");
+    const stored = loadEncryptedCookie(this.profile);
+    if (!stored?.cookie || stored.cookie === rejected || !stored.meta?.host ||
+        !sameTenantHost(stored.meta.host, this.host) || !isEncryptedCookieFresh(this.profile, stored)) return false;
+    this.updateCookie(stored.cookie);
+    return true;
   }
 
   // ─── Logging ──────────────────────────────────────────────────
@@ -449,64 +455,45 @@ export class FusebaseClient {
 
   // ─── Cache ────────────────────────────────────────────────────
 
-  /** Update the workspace cache file */
-  private updateWorkspaceCache(
-    workspaces: FusebaseWorkspace[],
+  /** Keep title and folder refreshes independent and accept arbitrary workspace identifiers. */
+  private updateDirectoryCache(
+    refresh: (workspaces: Record<string, Record<string, unknown>>, cache: Record<string, unknown>) => void,
   ): void {
     try {
-      let cache: Record<string, unknown> = {};
-      if (fs.existsSync(cachePath(this.host, this.orgId, this.profile))) {
-        cache = JSON.parse(fs.readFileSync(cachePath(this.host, this.orgId, this.profile), "utf-8"));
-      }
-      cache.lastUpdated = new Date().toISOString();
-      cache.orgId = this.orgId;
-      cache.host = this.host;
-      const wsMap: Record<string, unknown> =
-        (cache.workspaces as Record<string, unknown>) || {};
-      for (const ws of workspaces) {
-        const existing = (wsMap[ws.workspaceId] as Record<string, unknown>) || {};
-        wsMap[ws.workspaceId] = {
-          ...existing,
-          title: ws.title,
-          color: ws.color,
-        };
-      }
-      cache.workspaces = wsMap;
-      atomicWrite(cachePath(this.host, this.orgId, this.profile), JSON.stringify(cache, null, 2));
+      const file = cachePath(this.host, this.orgId, this.profile);
+      const cache: Record<string, unknown> = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const workspaces = Object.assign(Object.create(null), cache.workspaces);
+      refresh(workspaces, cache);
+      atomicWrite(file, JSON.stringify({ ...cache, orgId: this.orgId, host: this.host, workspaces }, null, 2));
     } catch {
-      // Cache update should never crash the server
+      // A missing or unwritable cache must not prevent a successful API response.
     }
   }
 
-  /** Update folder cache for a workspace */
-  private updateFolderCache(
-    workspaceId: string,
-    folders: FusebaseFolder[],
-  ): void {
-    try {
-      let cache: Record<string, unknown> = {};
-      if (fs.existsSync(cachePath(this.host, this.orgId, this.profile))) {
-        cache = JSON.parse(fs.readFileSync(cachePath(this.host, this.orgId, this.profile), "utf-8"));
+  private updateWorkspaceCache(workspaces: FusebaseWorkspace[]): void {
+    this.updateDirectoryCache((byId, cache) => {
+      cache.lastUpdated = new Date().toISOString();
+      for (const { workspaceId, title, color } of workspaces) {
+        byId[workspaceId] = { ...byId[workspaceId], title, color };
       }
-      const wsMap = (cache.workspaces as Record<string, Record<string, unknown>>) || {};
-      if (!wsMap[workspaceId]) wsMap[workspaceId] = {};
-      wsMap[workspaceId].folders = folders.map((f) => ({
-        id: f.id.replace("notesFolder#", ""),
-        name: f.name,
-        parentId: f.parentId,
-      }));
-      wsMap[workspaceId].foldersUpdated = new Date().toISOString();
-      cache.workspaces = wsMap;
-      atomicWrite(cachePath(this.host, this.orgId, this.profile), JSON.stringify(cache, null, 2));
-    } catch {
-      // Cache update should never crash the server
-    }
+    });
+  }
+
+  private updateFolderCache(workspaceId: string, folders: FusebaseFolder[]): void {
+    this.updateDirectoryCache((byId) => {
+      byId[workspaceId] = {
+        ...byId[workspaceId],
+        folders: folders.map(({ id, name, parentId }) => ({ id: id.replace("notesFolder#", ""), name, parentId })),
+        foldersUpdated: new Date().toISOString(),
+      };
+    });
   }
 
   // ─── Auth ─────────────────────────────────────────────────────
 
   /** Update the cookie string at runtime */
   updateCookie(cookie: string): void {
+    this.automationAuth = undefined;
     this.cookie = cookie;
     console.error(
       `[client] Cookie updated (${cookie.length} chars)`,
@@ -516,21 +503,13 @@ export class FusebaseClient {
   /**
    * Refresh authentication cookies via Playwright.
    * First checks if stored cookies are still fresh (skips Playwright if so).
-   * Then attempts headless refresh, falls back to headed mode if that fails.
+   * A visible sign-in window requires an explicit interactive refresh.
    */
-  async refreshAuth(forceFresh = false): Promise<boolean> {
+  async refreshAuth(forceFresh = false, rejected?: string): Promise<boolean> {
     // Check if stored cookies are still fresh before launching a browser
     if (!forceFresh) {
       try {
-        const { isEncryptedCookieFresh, loadEncryptedCookie } = await import("./crypto.js");
-        if (isEncryptedCookieFresh(this.profile)) {
-          const stored = loadEncryptedCookie(this.profile);
-          if (stored?.cookie) {
-            console.error("[client] Stored cookies are still fresh — reloading from disk");
-            this.updateCookie(stored.cookie);
-            return true;
-          }
-        }
+        if (await this.reloadCookie(rejected)) return true;
       } catch { /* crypto unavailable */ }
     }
 
@@ -541,15 +520,9 @@ export class FusebaseClient {
         headless: true, // try headless first (reuse stored session)
         profile: this.profile,
       });
-      if (newCookie && newCookie.length > 0) {
+      if (newCookie && newCookie !== rejected) {
+        // refreshCookies already persisted the cookie with its tenant and expiry metadata.
         this.updateCookie(newCookie);
-        // Persist encrypted
-        try {
-          const { saveEncryptedCookie } = await import("./crypto.js");
-          saveEncryptedCookie(newCookie, undefined, this.profile);
-        } catch {
-          // crypto module unavailable — skip persistence
-        }
         return true;
       }
     } catch (error) {
@@ -1390,8 +1363,8 @@ export class FusebaseClient {
       randomId(26, LOWER_ALPHANUMERIC);
     const body = {
       task: {
-        globalId,
         ...task,
+        globalId,
       },
     };
     return this.request<unknown>(
@@ -2694,11 +2667,10 @@ export class FusebaseClient {
     // If displayFields not provided, fetch schema to get all column keys
     let fields = displayFields;
     if (!fields) {
-      try {
-        const schema = await this.getViewSchema(dashboardId, viewId);
-        fields = schema.columns.map((col) => col.key).filter(Boolean) || [];
-      } catch {
-        fields = [groupByColumnKey];
+      const schema = await this.getViewSchema(dashboardId, viewId);
+      fields = schema.columns.map((col) => col.key);
+      if (!fields.includes(groupByColumnKey)) {
+        throw new Error("Grouping column is missing from this view. Check get_database_schema before retrying.");
       }
     }
 
@@ -3826,12 +3798,18 @@ export class FusebaseClient {
   }): Promise<unknown> {
     if (this.gateBridge?.hasGate) {
       const identity = await this.gateBridge.getIdentity();
-      const orgId = identity.orgId || this.orgId;
+      const orgId = identity.orgId?.trim();
+      if (!orgId || (this.orgId && orgId !== this.orgId)) {
+        throw new Error("Cannot verify the target organization for token creation. Check the active Gate profile.");
+      }
       const effectiveScopes = params.scopes && params.scopes.length > 0
         ? params.scopes
-        : (orgId ? [{ scope_type: "org", scope_id: orgId }] : []);
+        : [{ scope_type: "org", scope_id: orgId }];
+      if (effectiveScopes.some(scope => scope.scope_type === "org" && scope.scope_id !== orgId)) {
+        throw new Error("The requested organization scope differs from the verified Gate organization.");
+      }
       const effectiveResourceScope = params.resource_scope || {
-        allow: [{ resource_type: "org", ids: orgId ? [orgId] : ["*"] }],
+        allow: [{ resource_type: "org", ids: [orgId] }],
       };
 
       const payload = {
@@ -4282,11 +4260,12 @@ export class FusebaseClient {
     if (typeof workspaceId !== "string" || !workspaceId || typeof portal.domain !== "string" || !portal.domain) {
       throw new Error("Portal has no usable workspace ID or domain");
     }
-    const members = gateList(await this.gateBridge.toolCall("listPortalMembers", {
-      orgId: this.orgId, workspaceId,
-    }, "gate", { applyDefaults: false }), "members", "listPortalMembers") as Array<{ email?: string }>;
+    if (portal.orgId != null && portal.orgId !== this.orgId) throw new Error("Portal belongs to a different organization.");
+    try { assertTenantHost(portal.domain); }
+    catch { throw new Error("Portal has no usable domain. Check list_portals before requesting a link."); }
+    const members = await new GateDirectory(this.gateBridge, this.orgId).portalMembers(workspaceId);
     const normalizedEmail = email.trim().toLowerCase();
-    if (!members.some(member => member.email?.toLowerCase() === normalizedEmail)) {
+    if (!members.some(member => member.email?.trim().toLowerCase() === normalizedEmail)) {
       throw new Error("Email is not an existing member of this portal; invite it with an explicit access choice first.");
     }
     return this.request<unknown>(apiPath`/v2/api/workspaces/${workspaceId}/magic-links` + `?orgId=${encodeURIComponent(this.orgId)}`, {

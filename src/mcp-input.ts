@@ -99,7 +99,8 @@ function reviewMessage(name: string, args: Record<string, unknown>, profile?: st
     if (typeof args[key] === "string" || typeof args[key] === "number") lines.push(key + " = " + safe(args[key]));
   }
   if (Array.isArray(args.itemIds)) {
-    lines.push(`${args.itemIds.length} items (${args.itemIds.slice(0, 5).map(safe).join(", ")}${args.itemIds.length > 5 ? ", …" : ""})`);
+    const count = args.itemIds.length;
+    lines.push(`${count} ${count === 1 ? "item" : "items"} (${args.itemIds.slice(0, 5).map(safe).join(", ")}${count > 5 ? ", …" : ""})`);
   }
   if (name === "update_page_content" && args.replace) {
     lines.push("This replaces the current page contents.");
@@ -112,7 +113,12 @@ function reviewMessage(name: string, args: Record<string, unknown>, profile?: st
     const updates = args.rows.filter(row => object(row) && !row.create_new_row);
     lines.push(`Updating ${updates.length} of ${args.rows.length} rows.`);
   }
-  if (name === "fusebase_token_create" && Array.isArray(args.permissions)) lines.push(`Creates a token with ${args.permissions.length} permissions. Review the scopes and expiry.`);
+  if (name === "fusebase_token_create" && Array.isArray(args.permissions) && Array.isArray(args.scopes)) {
+    lines.push(`Creates a token with ${args.permissions.length} permissions.`);
+    lines.push(args.scopes.length ? `Requested scopes (${args.scopes.length}). Review the full list in the tool arguments.`
+      : "An empty scope list grants the requested permissions across the verified organization.");
+    lines.push(args.expiresAt ? "Requested expiry " + args.expiresAt : "No expiry requested.");
+  }
   if (name === "fusebase_cli_init") lines.push("This creates a hosted product and local files. The CLI has no product deletion command.");
   if (name === "create_portal") lines.push("This creates a client portal. Check its public domain and initial access mode.");
   if (name === "create_isolated_store" || name === "create_isolated_store_checkpoint") lines.push("This creates a persistent store or checkpoint. There is no matching delete tool.");
@@ -135,7 +141,10 @@ function reviewMessage(name: string, args: Record<string, unknown>, profile?: st
   if (name === "attach_gate_file" && args.upload) lines.push("This creates a public file even if the page is private.");
   if (args.isPublic === true) lines.push("This requests a public database.");
   if (name === "publish_page_to_portal") lines.push(args.publish ? "This shares a page on the client portal." : "This removes the page from the client portal.");
-  if (name === "invite_portal_client") lines.push("This may send an invitation by email.");
+  if (name === "invite_portal_client") {
+    lines.push("This may send an invitation by email.");
+    lines.push(args.isFullAccess ? "Grants access to all portal pages." : "Grants access to shared and public pages only.");
+  }
   lines.push("Review the complete tool arguments in your client. Decline if any detail is unexpected.");
   return lines.join("\n");
 }

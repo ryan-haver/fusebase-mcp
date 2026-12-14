@@ -7,6 +7,6 @@
     "declarationMap": false,
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*", "ui/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"],
+  "include": ["src/**/*", "ui/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "vitest*.ts"],
   "exclude": ["node_modules", "dist", "apps"]
 }

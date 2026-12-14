@@ -86,6 +86,14 @@ With a web session pass structured blocks to `append_page_content`. This table l
 
 Classic blocks include paragraphs, headings (levels 1–3), hints, blockquotes, dividers, lists, checklists, code, toggles, collapsible headings, tables, grids, images, files, bookmarks and embeds. Supply inline text as `children` segments. Tables allow `null` for an empty cell. See the [block types](https://github.com/ryan-haver/fusebase-mcp/blob/master/src/content-schema.ts) and [runtime validation](https://github.com/ryan-haver/fusebase-mcp/blob/master/src/content-validation.ts).
 
+For a merged cell, set positive integer `colspan` and `rowspan` values on its top-left cell. Supply `null` at each covered position. Merges must stay within the table and cannot overlap or cross an attachment column. Markdown shows blank positions in place of covered cells and cannot preserve the native merge on replacement.
+
+### Attachments in classic tables
+
+An attachment column can have empty cells (`null`). The writer rejects populated attachment cells before creating, appending to, or replacing a page, including inside nested tables. Use a separate `file` block with the uploaded `fileId` or [add the attachment in the FuseBase editor](https://thefusebase.com/guides/basics/images/).
+
+When replacing a classic page, the editor connection checks the original document for attachment cells, including hidden rows. Replacement also stops if column references are missing or a partial attachment table prevents a reliable check. Use `append_page_content` to keep the original table. A rendered `[Attachment]` is a placeholder and carries no file reference. See the [native example needed for write support](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md#native-inline-table-attachment-example).
+
 ## Replace a classic page
 
 **`update_page_content` replaces the full document by default.** Use `append_page_content` for additions. Reading Markdown can lose rich layout or embedded data. Review what will be lost before replacing.

@@ -2,7 +2,24 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Each release is described in its [GitHub release](https://github.com/ryan-haver/fusebase-mcp/releases).
 
-## Unreleased (3.0.0-beta.2)
+## 3.0.0-rc.1 — 2026-12-14
+
+This is the first release candidate for FuseBase MCP 3.0. The full server offers 200 tools and starts with 36. The desktop extension and portable plugin start with 20 read tools. Choose a [bundle](docs/BUNDLES.md) or build from the tagged source with Node.js 22.19 or newer.
+
+### Upgrading from 2.x
+
+- Review the [HTTP and profile defaults](docs/OPERATIONS.md) before updating a shared server. Use `search_tools` to check which tools are available. Newer clients can negotiate MCP `2026-07-28` and older clients can continue using `2025-11-25`.
+- Back up your local configuration and encrypted profile data together. Test page edits in a sandbox first. Classic page replacement stops when an inline table may contain a file. You can still append text or use a separate file block.
+- See [the verification guide](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/TESTING.md) for the difference between offline coverage and live calls. The [project dashboard](https://fusebase-mcp.thefusebase.app/validation) identifies the build behind each validation result.
+
+### Data protection and offline checks
+
+- Reject classic inline table writes that would discard an attachment. Keep the original table intact on append, validate merged cells and explain how to supply a native example for future support.
+- Keep editor retries within their time budget and report uncertain writes without replaying them. Preserve private attachments and revision checks across supported routes.
+- Preserve cached folder metadata during workspace refreshes, check guide destinations on forced downloads and give unnamed dashboard links readable labels.
+- Exercise all 200 tools through local MCP clients. Enforce coverage for the whole server and every tool module in the offline suite. Use `npm run test:offline -- --archive-only` to check an unpublished change without replacing the dashboard's selected result.
+
+## Earlier preview (3.0.0-beta.2)
 
 ### Live verification
 

@@ -158,6 +158,38 @@ it("previews access removal and visitor access in the hosted app review", async 
   } finally { update.mockRestore(); await client.close(); await connection.close(); }
 });
 
+it("shows implicit organization scope and expiry in the token review without starting token creation", async () => {
+  const buildClient = vi.fn(() => fakeClient());
+  const { server } = createFusebaseServer({ buildClient, allTools: true });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  const connection = serveStdio(() => server, { transport: taskTransport(remote, server) });
+  const client = new Client({ name: "token-review", version: "1" }, { versionNegotiation: { mode: "auto" }, capabilities });
+  const messages: string[] = [];
+  client.setRequestHandler("elicitation/create", request => {
+    messages.push(request.params.message);
+    return { action: "decline" as const };
+  });
+  try {
+    await client.connect(local);
+    const invoke = (extra: Record<string, unknown>) => client.callTool({ name: "fusebase_token_create", arguments: {
+      name: "synthetic", scopes: [], permissions: ["notes.read"], ...extra,
+    } });
+    const expiresAt = "2030-06-01T12:00:00+02:00";
+    expect((await invoke({})).isError).toBe(true);
+    expect((await invoke({ scopes: [{ scope_type: "client", scope_id: "app" }], expiresAt })).isError).toBe(true);
+    for (const extra of [{ name: " " }, { permissions: [" "] }, { expiresAt: "" }, { expiresAt: "2030-06-01" },
+      { scopes: [{ scope_type: "org", scope_id: " " }] }]) {
+      expect((await invoke(extra)).isError).toBe(true);
+    }
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toContain("across the verified organization");
+    expect(messages[0]).toContain("No expiry requested");
+    expect(messages[1]).toContain("Requested scopes (1)");
+    expect(messages[1]).toContain(expiresAt);
+    expect(buildClient).not.toHaveBeenCalled();
+  } finally { await client.close(); await connection.close(); }
+});
+
 it("requires strict approval for sharing, bulk edits, publication and hosted changes without starting the operation", async () => {
   const runtime = new ToolRuntime(1);
   const session = await startServer(fakeClient(), { review: "destructive", tier: "all", runtime });

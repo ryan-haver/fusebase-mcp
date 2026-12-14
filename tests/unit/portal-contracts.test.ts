@@ -111,4 +111,24 @@ describe('portal invitation and magic-link contracts', () => {
     await expect(client.getPortalMagicLink('portal1', 'new@example.com')).rejects.toThrow('invite it with an explicit access choice first');
     expect(request).not.toHaveBeenCalled();
   });
+
+  it('checks the portal and all membership records before asking the web API to send a link', async () => {
+    const { client, toolCall } = setup();
+    const portal = { workspaceId: 'ws1', domain: 'qa.p.nimbusweb.me' };
+    const get = vi.spyOn(client, 'getPortal').mockResolvedValue(portal);
+    const request = vi.fn();
+    Object.assign(client, { request });
+    const link = () => client.getPortalMagicLink('portal1', 'qa@example.com');
+    get.mockResolvedValueOnce({ ...portal, orgId: 'other' });
+    await expect(link()).rejects.toThrow('different organization');
+    get.mockResolvedValueOnce({ ...portal, domain: 'invalid/path' });
+    await expect(link()).rejects.toThrow('no usable domain');
+    expect(toolCall).not.toHaveBeenCalled();
+    const user = { email: 'qa@example.com', workspaceId: 'ws1' };
+    toolCall.mockResolvedValueOnce({ members: [user, { workspaceId: 'other' }] });
+    await expect(link()).rejects.toThrow('unexpected workspace');
+    toolCall.mockResolvedValueOnce({ members: [user, { email: 3 }] });
+    await expect(link()).rejects.toThrow('invalid directory data');
+    expect(request).not.toHaveBeenCalled();
+  });
 });

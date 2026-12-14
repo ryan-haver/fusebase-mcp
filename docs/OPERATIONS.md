@@ -58,6 +58,14 @@ node dist/index.js --doctor
 - The real environment takes precedence over a configured 1Password Environment, then the `.env` next to the package. Set `FUSEBASE_NO_DOTENV=1` to skip that file. See [1Password configuration](https://github.com/ryan-haver/fusebase-mcp/blob/master/docs/1PASSWORD.md) for `op://` and service accounts. If a configured server reference or 1Password Environment cannot be loaded, startup stops. Confirm access for the intended account, then restart. Resolve CLI references before starting a container. The image has no `op` or browser binary.
 - Encrypted files live in `FUSEBASE_DATA_DIR` (default `data` beside the package). Back up the directory and its key securely. Use `FUSEBASE_SECRET_KEY` with 32 random bytes encoded as hex or base64 for managed deployments. Otherwise the application creates a local `.key` on first use. Changing or losing the key can prevent access. Plan migration before rotating it.
 
+When automatic refresh is enabled, a web request that receives a 401 or login redirect can retry once. Concurrent requests with the same host, organization and profile share a headless refresh. Clients reject expired saved sessions and check tenant metadata before reusing a replacement. A 403 requires a permission check. If a stored key is damaged, restore the original key and encrypted data together from a trusted backup.
+
+## Review sensitive changes
+
+- **API tokens** require a verified organization. An empty `scopes` list binds the token to that organization. Supply only the permissions required and set `expiresAt` to an ISO timestamp with a time zone. The secret appears once in the text response. Keep it out of logs. If issuance is ambiguous, inspect `fusebase_token_list` and revoke any unusable token before retrying.
+- **Client invitations** can grant access and send email. Verify the selected workspace and access level before inviting someone. If a sign-in link fails after invitation, inspect the membership before retrying.
+- **Database grouping** uses the column schema to derive omitted display fields. If the schema is unavailable, confirm the database, column and read permissions before changing the view.
+
 ## Limit the tool surface
 
 Environment switches accept `true` and `false`. Misspelled tool names, invalid values, overlapping lists and empty policies fail at startup. Restart after changing settings.

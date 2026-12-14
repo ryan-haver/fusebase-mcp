@@ -155,12 +155,16 @@ export async function startProxyRelay(
 
             console.error(`[proxy-relay] CONNECT ${destHost}:${destPort} → ${destAddr}`);
 
-            // Connect to PIA SOCKS5 and tunnel
+            if (clientSocket.destroyed) return;
+            // Keep an in-progress handshake tied to the lifetime of the local connection.
+            const abort = new AbortController();
+            const stopHandshake = () => abort.abort();
+            clientSocket.once("close", stopHandshake);
             const remoteSocket = await connectViaSocks5(
                 upstreamIp, upstreamPort,
                 upstream.username, upstream.password,
-                destAddr, destPort,
-            );
+                destAddr, destPort, abort.signal,
+            ).finally(() => clientSocket.off("close", stopHandshake));
 
             if (clientSocket.destroyed) {
                 // The client went away while the tunnel was being set up.
@@ -201,6 +205,7 @@ export async function startProxyRelay(
         server.listen(0, "127.0.0.1", () => {
             const addr = server.address();
             if (!addr || typeof addr === "string") {
+                server.close();
                 reject(new Error("Failed to get relay address"));
                 return;
             }
@@ -234,28 +239,25 @@ export async function startProxyRelay(
 async function connectViaSocks5(
     proxyHost: string, proxyPort: number,
     username: string, password: string,
-    destHost: string, destPort: number,
+    destHost: string, destPort: number, signal: AbortSignal,
 ): Promise<net.Socket> {
-    let destAddr: Buffer;
-    try {
-        checkSocksCredential("username", username);
-        checkSocksCredential("password", password);
-        destAddr = encodeSocksAddress(destHost);
-    } catch (err) {
-        return Promise.reject(err);
-    }
+    const destAddr = encodeSocksAddress(destHost);
     return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-            socket.destroy();
-            reject(new Error("SOCKS5 handshake timed out (15s)"));
-        }, 15_000);
-
-        // Connect to proxy over IPv4
         const socket = net.connect({
             host: proxyHost,
             port: proxyPort,
             family: 4,
+            signal,
         });
+        const timeout = setTimeout(() => {
+            socket.destroy();
+            reject(new Error("SOCKS5 handshake timed out (15s)"));
+        }, 15_000);
+        const onClose = () => {
+            clearTimeout(timeout);
+            reject(new Error("SOCKS5 connection closed before the handshake completed."));
+        };
+        socket.once("close", onClose);
 
         socket.once("error", (err) => {
             clearTimeout(timeout);
@@ -297,7 +299,7 @@ async function connectViaSocks5(
 
                 if (state === "auth") {
                     if (buf.length < 2) return;
-                    if (buf[1] !== 0x00) {
+                    if (buf[0] !== 0x01 || buf[1] !== 0x00) {
                         clearTimeout(timeout);
                         socket.destroy();
                         reject(new Error("SOCKS5 authentication failed — bad credentials"));
@@ -317,7 +319,7 @@ async function connectViaSocks5(
 
                 if (state === "connect") {
                     if (buf.length < 5) return; // VER + REP + RSV + ATYP + first address byte
-                    if (buf[1] !== 0x00) {
+                    if (buf[0] !== 0x05 || buf[1] !== 0x00 || buf[2] !== 0x00) {
                         clearTimeout(timeout);
                         socket.destroy();
                         reject(new Error(`SOCKS5 CONNECT failed: reply code ${buf[1]}`));
@@ -339,6 +341,7 @@ async function connectViaSocks5(
                     // Success! Remove SOCKS5 header data, push back any trailing bytes
                     const trailing = buf.subarray(headerLen);
                     clearTimeout(timeout);
+                    socket.off("close", onClose);
 
                     // Remove all listeners before resolving (caller manages the socket), and
                     // pause so nothing is emitted to no one before the caller pipes the socket.

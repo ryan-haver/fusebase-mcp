@@ -237,7 +237,10 @@ export class FusebaseGateBridge {
         opId === "listTokens"
       ) {
         if (!mergedArgs.scope_type) mergedArgs.scope_type = "org";
-        if (!mergedArgs.scope_id) mergedArgs.scope_id = identity.orgId;
+        if (!mergedArgs.scope_id) {
+          if (mergedArgs.scope_type !== "org") throw new Error("Supply scope_id for a non-organization scope.");
+          mergedArgs.scope_id = identity.orgId;
+        }
       } else if (
         opId === "createToken" ||
         opId === "updateToken" ||

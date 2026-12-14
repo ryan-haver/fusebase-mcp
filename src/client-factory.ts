@@ -12,7 +12,7 @@ import { FusebaseGateBridge, GatewayIdentityError, type GateIdentity } from "./g
 import type { Gateway } from "./gateway-rpc.js";
 import { checkCancelled } from "./request-context.js";
 import { loadEncryptedCookie } from "./crypto.js";
-import { assertTenantHost, normalizeProfile, resolveTokens, hasAnyToken, type TokenConfig } from "./config.js";
+import { assertTenantHost, normalizeProfile, resolveTokens, hasAnyToken, sameTenantHost, type TokenConfig } from "./config.js";
 
 const bridges = new Map<string, FusebaseGateBridge>();
 const MAX_BRIDGES = 64;
@@ -76,9 +76,8 @@ function configuredClient(
     throw new Error("FuseBase is not configured. Set FUSEBASE_HOST and FUSEBASE_ORG_ID for a web session, or supply a valid Gate or Dashboards token for discovery.");
   }
   if (host) assertTenantHost(host);
-  const sameHost = (a: string, b: string) => a.toLowerCase().replace(/\.$/, "") === b.toLowerCase().replace(/\.$/, "");
-  if ((host && stored?.meta?.host && !sameHost(stored.meta.host, host)) ||
-    (host && tokens.host && !sameHost(tokens.host, host)) || (tokens.orgId && tokens.orgId !== orgId) ||
+  if ((host && stored?.meta?.host && !sameTenantHost(stored.meta.host, host)) ||
+    (host && tokens.host && !sameTenantHost(tokens.host, host)) || (tokens.orgId && tokens.orgId !== orgId) ||
     identities.some(identity => identity.orgId && identity.orgId !== orgId)) {
     throw new Error("Credentials do not match the configured tenant. Use credentials for the same FuseBase organization.");
   }

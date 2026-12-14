@@ -58,6 +58,10 @@ export function assertTenantHost(host: string): void {
   }
 }
 
+export function sameTenantHost(a: string, b: string): boolean {
+  return a.toLowerCase().replace(/\.$/, "") === b.toLowerCase().replace(/\.$/, "");
+}
+
 /** Treat misspelled booleans as configuration errors. */
 export function envFlag(env: NodeJS.ProcessEnv, name: string) {
   const value = env[name]?.trim().toLowerCase();

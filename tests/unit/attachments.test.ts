@@ -21,11 +21,18 @@ describe("file transfers", () => {
     expect(decodeUpload("TQ==", "my report.csv").toString()).toBe("M");
     expect(decodeUpload("TQ", "my report.csv").toString()).toBe("M");
   });
-  it.each(["", "?", "QQ==!", "AA==\n", "data:text/plain;base64,QQ==", "A", "AAAA="])("rejects invalid base64 %j", content => {
+  it.each(["", "?", "QQ=", "QQ==!", "AA==\n", "data:text/plain;base64,QQ==", "A", "AAAA="])("rejects invalid base64 %j", content => {
     expect(() => decodeUpload(content, "report.bin")).toThrow(/base64/);
   });
   it.each(["..", "../report", "a\\x.bin", "report.txt:notes", " .", "b\n.txt", "aux.csv"])("rejects invalid upload names %j", name => {
     expect(() => decodeUpload("QQ==", name)).toThrow(/file name/);
+  });
+  it("rejects oversized base64 at and beyond the maximum encoded length", () => {
+    // At this length, omitting the last padding character allows one extra decoded byte.
+    const maxEncoded = Math.ceil((32 * 1024 * 1024) / 3) * 4;
+    for (const length of [maxEncoded, maxEncoded + 4]) {
+      expect(() => decodeUpload("A".repeat(length), "report.bin")).toThrow(/32 MiB/);
+    }
   });
   it("returns the decoded byte count, MIME type and SHA-256 digest", async () => {
     const result = await receiveAttachment(new Response("🕊", { headers: { "content-type": "TEXT/plain; charset=utf-8" } }));

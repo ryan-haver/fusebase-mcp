@@ -70,6 +70,18 @@ it("keeps OAuth opt-in, separate from Server Cards, and requires an explicit, co
   expect(serverSettings({}, env).policy.oauth).toBe(false);
 });
 
+it("reports an unavailable issuer without calling a tool and recovers on the next request", async () => {
+  const { keys, token, post, buildClient } = await setup();
+  keys.mockImplementationOnce(() => { throw new TypeError("fixture service unreachable"); });
+  const headers = await token();
+  const failed = await post.raw("server/discover", {}, headers);
+  expect(failed.status).toBe(500);
+  expect(await failed.text()).not.toContain(headers.Authorization);
+  expect(buildClient).not.toHaveBeenCalled();
+  expect((await post.raw("server/discover", {}, headers)).status).toBe(200);
+  expect(keys).toHaveBeenCalledTimes(2);
+});
+
 it("publishes RFC 9728 metadata, challenges missing access and checks issuer, audience, lifetime and token type", async () => {
   const { base, keys, token, post, buildClient } = await setup();
   const response = await fetch(base + metadata);
@@ -85,6 +97,8 @@ it("publishes RFC 9728 metadata, challenges missing access and checks issuer, au
   expect(absent.headers.get("www-authenticate")).toContain('scope="fusebase:read"');
   expect((await fetch(base + "/mcp/server-card")).status).toBe(401);
   expect((await fetch(base + "/metrics")).status).toBe(401);
+  const malformed = await post.raw("server/discover", {}, { Authorization: "Unsupported method" });
+  expect(malformed.status).toBe(401);
   expect(keys).not.toHaveBeenCalled();
   for (const headers of [
     await token({ aud: "https://another.example.org" }), await token({ iss: issuer + "other" }),
