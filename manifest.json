@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "fusebase-mcp",
   "display_name": "FuseBase",
-  "version": "3.0.0-rc.1",
+  "version": "3.0.0",
   "description": "Find and summarize workspace pages, inspect tables and read rows. Add a Gate token for pages or a Dashboards token for tables.",
   "long_description": "This community extension starts read-only. Set one token or two for the same organization. Use check_session_health to verify access. You can opt into selected page and table edits. The full server is available separately.",
   "author": {

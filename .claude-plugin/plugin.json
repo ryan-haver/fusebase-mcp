@@ -1,6 +1,6 @@
 {
   "name": "fusebase",
-  "version": "3.0.0-rc.1",
+  "version": "3.0.0",
   "description": "Search FuseBase pages, read notes and inspect database rows with an independent, read-only community plugin.",
   "keywords": [
     "fusebase",

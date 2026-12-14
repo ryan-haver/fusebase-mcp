@@ -1,23 +1,23 @@
 # ![FuseBase MCP](assets/readme.svg)
 
-[**Download RC1**](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) · [Quick start](#quick-start) · [Explore the tools](https://fusebase-mcp.thefusebase.app/tools) · [Project dashboard](https://fusebase-mcp.thefusebase.app/) · [Validation](#rc1-verification)
+[**Download 3.0.0**](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0) · [Quick start](#quick-start) · [Explore the tools](https://fusebase-mcp.thefusebase.app/tools) · [Project dashboard](https://fusebase-mcp.thefusebase.app/) · [Validation](#release-verification)
 
 **FuseBase MCP** lets your AI client find a page, query a project table or turn meeting notes into tasks. This unofficial [Model Context Protocol](https://modelcontextprotocol.io/) server also works with files, portals and automations.
 
-**[3.0 RC1](#what-changes-in-30)** is the first release candidate. It adds [23 tools](https://fusebase-mcp.thefusebase.app/tools?feature=new) since [stable 2.2.0](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v2.2.0). The full catalog has **200 tools (36 core and 164 extended)**. The starter configuration enables 20 read-only tools.
+**[3.0.0](#what-changes-in-30)** is the first stable 3.0 release. It adds [23 tools](https://fusebase-mcp.thefusebase.app/tools?feature=new) since [2.2.0](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v2.2.0). The full catalog has **200 tools (36 core and 164 extended)**. The starter configuration enables 20 read-only tools.
 
-> **Upgrading from 2.x?** Back up your configuration, encrypted profile data and key together. Check the [upgrade notes](CHANGELOG.md#upgrading-from-2x) and try RC1 in a sandbox before switching a shared server.
+> **Upgrading from 2.x?** Back up your configuration, encrypted profile data and key together. Check the [upgrade notes](CHANGELOG.md#upgrading-from-2x) and try 3.0 in a sandbox before switching a shared server.
 
 ## Choose your installation
 
 | Installation | What you get |
 | --- | --- |
-| [Desktop extension (.mcpb)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1.mcpb) | 20 read tools and 9 optional edits in hosts such as Claude Desktop |
-| [Portable plugin (.zip)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1-plugin.zip) | 20 read-only tools for Claude Code and other plugin hosts |
-| [Full server (.tgz)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1.tgz) | A local server with configurable tools, web sign-in and client setup commands |
+| [Desktop extension (.mcpb)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0/fusebase-mcp-3.0.0.mcpb) | 20 read tools and 9 optional edits in hosts such as Claude Desktop |
+| [Portable plugin (.zip)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0/fusebase-mcp-3.0.0-plugin.zip) | 20 read-only tools for Claude Code and other plugin hosts |
+| [Full server (.tgz)](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0/fusebase-mcp-3.0.0.tgz) | A local server with configurable tools, web sign-in and client setup commands |
 | [Docker or HTTP](#operate-a-shared-server) | A team service with a shared identity and a fixed HTTP tool list |
 
-For the desktop extension or plugin, follow the [bundle setup guide](docs/BUNDLES.md). The bundles are unsigned. Compare each download with its entry in [SHA256SUMS](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/SHA256SUMS). The [CycloneDX inventory](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0-rc.1/fusebase-mcp-3.0.0-rc.1.cdx.json) lists the production dependencies.
+For the desktop extension or plugin, follow the [bundle setup guide](docs/BUNDLES.md). The bundles are unsigned. Compare each download with its entry in [SHA256SUMS](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0/SHA256SUMS). The [CycloneDX inventory](https://github.com/ryan-haver/fusebase-mcp/releases/download/v3.0.0/fusebase-mcp-3.0.0.cdx.json) lists the production dependencies.
 
 ## Quick start
 
@@ -26,31 +26,31 @@ For the desktop extension or plugin, follow the [bundle setup guide](docs/BUNDLE
 With **Node.js 22.19 or newer** and npm, put the downloaded `.tgz` in a new directory. Open a terminal there and inspect the starter tools before connecting a FuseBase account.
 
 ```sh
-npm install --ignore-scripts ./fusebase-mcp-3.0.0-rc.1.tgz
+npm install --ignore-scripts ./fusebase-mcp-3.0.0.tgz
 npx --no-install fusebase-mcp --version
 npx --no-install fusebase-mcp --starter --list-tools
 ```
 
-With default settings, expect `3.0.0-rc.1` and `20 active · 20 available`.
+With default settings, expect `3.0.0` and `20 active · 20 available`.
 
 <details>
-<summary><strong>Build from the RC1 source instead</strong></summary>
+<summary><strong>Build from the 3.0.0 source instead</strong></summary>
 
 ```sh
-git clone --branch v3.0.0-rc.1 --depth 1 https://github.com/ryan-haver/fusebase-mcp.git
+git clone --branch v3.0.0 --depth 1 https://github.com/ryan-haver/fusebase-mcp.git
 cd fusebase-mcp
 npm ci --ignore-scripts
 npm run build
 node dist/index.js --version
 ```
 
-In a checkout, use `node dist/index.js` in place of `npx --no-install fusebase-mcp` below. To follow ongoing development, omit `--branch v3.0.0-rc.1 --depth 1` when cloning.
+In a checkout, use `node dist/index.js` in place of `npx --no-install fusebase-mcp` below. To follow ongoing development, omit `--branch v3.0.0 --depth 1` when cloning.
 
 </details>
 
 ### 2. Choose a connection
 
-Give the server credentials through your MCP client's private environment settings. Desktop apps may start without your shell variables. In a checkout, you can also use an untracked [`.env` beside `package.json`](https://github.com/ryan-haver/fusebase-mcp/blob/v3.0.0-rc.1/.env.example). Keep credentials out of chat and version control.
+Give the server credentials through your MCP client's private environment settings. Desktop apps may start without your shell variables. In a checkout, you can also use an untracked [`.env` beside `package.json`](https://github.com/ryan-haver/fusebase-mcp/blob/v3.0.0/.env.example). Keep credentials out of chat and version control.
 
 - **Pages, folders and members** — Set `FUSEBASE_GATE_TOKEN` to your [Gate token](https://thefusebase.com/guides/fusebase-ai/connect-external-ai-agents-to-fusebase-with-mcp/). Try `list_workspaces`.
 - **Tables, views and rows** — Set `FUSEBASE_DASHBOARDS_TOKEN` to your [Dashboards token](https://thefusebase.com/guides/mcp/). Try `list_dashboards`.
@@ -98,7 +98,7 @@ If the client cannot connect, run `npx --no-install fusebase-mcp --starter --doc
 
 ## What changes in 3.0
 
-RC1 uses **MCP TypeScript SDK 2.5.0** on the server and gateway clients. Each connection negotiates its own protocol. Modern clients can use `2026-07-28`, and earlier clients can continue with `2025-11-25`.
+Version 3.0 uses **MCP TypeScript SDK 2.5.0** on the server and gateway clients. Each connection negotiates its own protocol. Modern clients can use `2026-07-28`, and earlier clients can continue with `2025-11-25`.
 
 - **Explore tools and results.** Browse schemas with `search_tools`, filter page matches or sort returned rows locally. All 200 tools expose output schemas for text and graphical clients.
 - **Follow a guided workflow.** Use the bundled skills for discovery, pages, tables and editing. Starter mode includes the first three.
@@ -147,29 +147,36 @@ npx --no-install fusebase-mcp --transport http --host 127.0.0.1 --port 3000 --st
 Modern HTTP uses a fixed tool list. Choose it at startup and preview it with `--transport http --list-tools`. For remote access, use TLS and configure `MCP_AUTH_TOKEN` or [OAuth scopes](docs/OPERATIONS.md#oauth-access-for-managed-clients). See [Server Cards](docs/MCP-V2.md#server-cards) for client discovery. Review [routing, metrics and health checks](docs/OPERATIONS.md#network-deployment) before adding replicas.
 
 <details>
-<summary><strong>Run the pinned RC1 container over stdio</strong> · Linux x86-64</summary>
+<summary><strong>Run the stable container over stdio</strong> · Linux x86-64</summary>
 
 Pass the tokens already set in your environment. The command runs the server until the client disconnects.
 
 ```sh
-docker run --rm -i -e FUSEBASE_GATE_TOKEN -e FUSEBASE_DASHBOARDS_TOKEN ghcr.io/ryan-haver/fusebase-mcp:sha-cfe1002 --starter
+docker run --rm -i -e FUSEBASE_GATE_TOKEN -e FUSEBASE_DASHBOARDS_TOKEN ghcr.io/ryan-haver/fusebase-mcp:latest --starter
 ```
 
-For reproducible deployments, pin the [RC1 image digest](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1). The `preview` tag follows development. See [Docker and Compose](docs/OPERATIONS.md#docker) for storage and network setup.
+The `latest` tag follows stable builds. For reproducible deployments, use the full digest reference in the [3.0.0 release notes](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0). The `preview` tag is for prereleases. See [Docker and Compose](docs/OPERATIONS.md#docker) for storage and network setup.
 
 </details>
 
-## RC1 verification
+## Release verification
 
-[**14 December 2026**](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) · [`cfe1002`](https://github.com/ryan-haver/fusebase-mcp/commit/cfe1002076a55ef5dd0899712d435edad168850e) · [11 CI jobs passed](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49248953504) · [Current dashboard](https://fusebase-mcp.thefusebase.app/validation)
+The [3.0.0 release notes](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0) list the tested commit, container digest, live checks and skips. The [validation dashboard](https://fusebase-mcp.thefusebase.app/validation) shows the exact build behind each result.
 
-| Scope | RC1 result |
+| Check | What it covers |
 | --- | --- |
-| Offline | 1,564 unit tests passed on Windows. Local clients exercised all 200 tools. |
-| Live sandbox | 2,289 assertions passed across 179 distinct tools. The final cleanup sweep passed. |
-| Protocol | 65 conformance checks passed. The packaged server also passed with a legacy SDK 1.32.2 client. |
+| Offline | Local MCP clients exercise all 200 tools. Unit tests check permissions, edits and recovery. |
+| Live sandbox | Tests read back changes and run an independent cleanup sweep. Optional tests that need special access or fixtures report their skips separately. |
+| Compatibility | Protocol conformance, both client generations, desktop and plugin startup, and the Linux container. |
 
-The live run reported **25 skipped checks** across suites. Automation testing was read-only. Email, account changes and some operations requiring dedicated fixtures were outside that run. The dashboard identifies the build behind its results.
+<details>
+<summary><strong>Compare with the first release candidate</strong></summary>
+
+[RC1 downloads](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) · [RC1 CI results](https://github.com/ryan-haver/fusebase-mcp/actions/runs/49248953504) · [Changes since RC1](https://github.com/ryan-haver/fusebase-mcp/compare/v3.0.0-rc.1...v3.0.0)
+
+RC1 passed 1,564 Windows unit tests, 65 conformance checks and 2,289 live assertions across 179 tools. Its live run skipped 25 checks. The stable release uses the same server code with updated packaging, version labels and documentation.
+
+</details>
 
 ## Verify and contribute
 

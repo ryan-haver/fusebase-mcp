@@ -1,6 +1,6 @@
 # Using the MCP v2 features
 
-The FuseBase server package has its own version, `3.0.0-rc.1`. It uses the [TypeScript SDK v2](https://ts.sdk.modelcontextprotocol.io/v2/) for both sides of the connection. MCP uses dates for [protocol revisions](https://modelcontextprotocol.io/specification/2026-07-28/changelog). A v2 client can still negotiate an older revision.
+The FuseBase server package has its own version, `3.0.0`. It uses the [TypeScript SDK v2](https://ts.sdk.modelcontextprotocol.io/v2/) for both sides of the connection. MCP uses dates for [protocol revisions](https://modelcontextprotocol.io/specification/2026-07-28/changelog). A v2 client can still negotiate an older revision.
 
 ## Check what your client supports
 

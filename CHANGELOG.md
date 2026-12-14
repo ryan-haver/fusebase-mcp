@@ -2,11 +2,28 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Each release is described in its [GitHub release](https://github.com/ryan-haver/fusebase-mcp/releases).
 
+## 3.0.0 — 2026-12-14
+
+This first stable 3.0 release uses the server code tested in [RC1](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1). The [stable downloads](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0) include the refreshed setup guide, desktop extension, portable plugin, full server, checksums and dependency inventory.
+
+### Highlights
+
+- Choose from 200 tools, up from 177 in 2.2.0. The full local server starts with 36 core tools. The generated starter configuration and both [desktop bundles](docs/BUNDLES.md) start with 20 reads.
+- Use [MCP SDK 2.5.0 features](docs/MCP-V2.md) including interactive search and results, workflow skills, background reads, change notifications and review forms. Clients can negotiate MCP `2026-07-28` or continue using earlier revisions.
+- Preview [native Markdown changes](docs/CONTENT.md#native-markdown-v3) before confirming a revision. Classic page replacement stops if a table could lose an attachment.
+- Set a fixed tool list for modern HTTP clients and use [OAuth scopes](docs/OPERATIONS.md#oauth-access-for-managed-clients) for managed access. Each server instance still uses a shared FuseBase identity.
+
+### Upgrading from 2.x
+
+1. Use Node.js 22.19 or newer. Back up configuration, encrypted profile data and the encryption key together. Keep your existing deployment available until you have checked the upgrade.
+2. Review [HTTP and profile defaults](docs/OPERATIONS.md) and choose the permitted tools at startup. Removing `--starter` allows writes under the default local policy.
+3. Run `fusebase-mcp --starter --doctor` locally, then call `check_session_health` from the client. Test reads and edits in a sandbox before switching users. Pin the digest in the release notes for repeatable Docker deployments.
+
 ## 3.0.0-rc.1 — 2026-12-14
 
 This is the first release candidate for FuseBase MCP 3.0. The full server offers 200 tools and starts with 36. The desktop extension and portable plugin start with 20 read tools. Choose a [bundle](docs/BUNDLES.md) or build from the tagged source with Node.js 22.19 or newer.
 
-### Upgrading from 2.x
+### RC1 upgrade notes
 
 - Review the [HTTP and profile defaults](docs/OPERATIONS.md) before updating a shared server. Use `search_tools` to check which tools are available. Newer clients can negotiate MCP `2026-07-28` and older clients can continue using `2025-11-25`.
 - Back up your local configuration and encrypted profile data together. Test page edits in a sandbox first. Classic page replacement stops when an inline table may contain a file. You can still append text or use a separate file block.

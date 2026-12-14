@@ -1,6 +1,6 @@
 {
   "name": "fusebase-mcp",
-  "version": "3.0.0-rc.1",
+  "version": "3.0.0",
   "description": "FuseBase MCP server for pages, tasks, files, databases, portals and automations. Supports Gate and Dashboards tokens, collaborative editing, stdio and Streamable HTTP.",
   "license": "MIT",
   "author": "Ryan Haver (https://github.com/ryan-haver)",

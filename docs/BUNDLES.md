@@ -2,7 +2,7 @@
 
 Search your workspace, summarize a page or inspect a table. These community builds start **read-only** and use FuseBase's hosted Gate and Dashboards services. They include the production dependencies. The client must supply Node.js 22.19 or later.
 
-Download the [3.0 RC1 assets](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0-rc.1) and the accompanying `SHA256SUMS`. The `.tgz` is the full server package for npm. Choose the `.mcpb` or `-plugin.zip` for clients that install bundles directly.
+Download the [3.0.0 assets](https://github.com/ryan-haver/fusebase-mcp/releases/tag/v3.0.0) and the accompanying `SHA256SUMS`. The `.tgz` is the full server package for npm. Choose the `.mcpb` or `-plugin.zip` for clients that install bundles directly.
 
 | Choose | What you get |
 | --- | --- |
